@@ -1,10 +1,9 @@
 # CI: typecheck + tests + a real-host boot smoke on every push to main and
 # every pull request.
 #
-# The dsh CLI version is resolved at runtime from the npm registry's rolling
-# rc/stable line — the newest of the `latest` (stable) and `next` (rc)
-# dist-tags, never hand-pinned (the rc.8 lesson: a hand-pinned rc went stale
-# and rotted the gate); the alpha line is retired and never installed. The
+# The dsh CLI closure is PINNED to the SUPPORTED host version declared in the
+# "Install dsh CLI" step below — it does NOT float on the npm `latest`/`next`
+# dist-tags. The
 # smoke boots a scratch profile with the plugin mounted via the real dsh CLI
 # (scripts/smoke-boot.mjs) so "loads under real cordis" is a gate, not a
 # hope.
@@ -41,44 +40,31 @@ jobs:
       - name: Install dependencies
         run: npm install --no-audit --no-fund
 
-      - name: Install dsh CLI (rolling rc/stable line — newest of latest/next, never alpha; wave-pinned closure, falls back to the other tag)
+      - name: Install dsh CLI (pinned to the supported host — SUPPORTED below; no dist-tag float)
         run: |
-          # Policy (2026-09-03): the alpha line is retired for CI. Resolve the
-          # newest of the `latest` (stable) and `next` (rc) dist-tags at
-          # runtime, never hand-pinned — when a stable 0.1.2+ lands on
-          # `latest` it wins over the rc by plain semver compare.
-          STABLE="$(npm view @deepseek-ai/dsh@latest version)"
-          RC="$(npm view @deepseek-ai/dsh@next version 2>/dev/null || true)"
-          DSH_VERSION="$STABLE"
-          # Newest-of(latest,next) with a prerelease-aware node compare,
-          # NOT sort -V (trap on record: sort -V ranks 0.2.1-rc.2 ABOVE
-          # 0.2.1 and would pick the older rc once a stable lands on latest).
-          DSH_VERSION="$STABLE"
-          if [ -n "$RC" ] && node -e '
-            const parse = (v) => { const [core, pre] = v.split("-"); return { c: core.split(".").map(Number), pre } }
-            const A = parse(process.argv[1]), B = parse(process.argv[2])
-            for (let i = 0; i < 3; i++) {
-              if (A.c[i] !== B.c[i]) process.exit(A.c[i] > B.c[i] ? 0 : 1)
-            }
-            if ((A.pre === undefined) !== (B.pre === undefined)) process.exit(A.pre === undefined ? 0 : 1)
-            const pa = String(A.pre ?? "").split("."), pb = String(B.pre ?? "").split(".")
-            // The rc segments compare NUMERICALLY per dot segment (rc.10 > rc.2
-            // — a plain string compare lets the OLDER rc win once an rc index
-            // reaches two digits), numeric identifiers sort below alphanumeric
-            // ones (semver), and the shorter identifier list loses.
-            for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-              const x = pa[i], y = pb[i]
-              if (x === undefined) process.exit(1)
-              if (y === undefined) process.exit(0)
-              const xn = /^\d+$/.test(x), yn = /^\d+$/.test(y)
-              if (xn !== yn) process.exit(xn ? 1 : 0)
-              if (xn) { if (Number(x) !== Number(y)) process.exit(Number(x) > Number(y) ? 0 : 1) }
-              else if (x !== y) process.exit(x > y ? 0 : 1)
-            }
-            process.exit(0)
-          ' "$RC" "$STABLE"; then
-            DSH_VERSION="$RC"
-          fi
+          # The supported dsh host is an EXPLICIT constant, deliberately NOT
+          # derived from package.json — neither pin in this repo names the
+          # host the source is adapted to:
+          #   - peerDependencies floors @deepseek-ai/dsh-skill at
+          #     >=0.2.2-rc.1: a compatibility FLOOR ("oldest host tolerated"),
+          #     not the host the current source is verified against;
+          #   - devDependencies pins dsh-skill@0.2.2-rc.2: a stale typecheck
+          #     baseline that lags the actually verified host.
+          # Shipped 0.23.1 was verified against the 0.2.2-rc.5 host — hence
+          # SUPPORTED below.
+          # Policy (2026-12-12, incident 2): the closure is PINNED; floating
+          # newest-of(latest, next) is retired. History: the float dated from
+          # 2026-09-03 (rc.8 lesson: a hand-pinned rc went stale); on
+          # 2026-12-12 upstream hung 0.3.0-rc.1 on `next`, the float picked
+          # it, and the rc.1 type surface broke this source (CI run
+          # 48989486751: `llm/retry`, `tool-workflow/agent-start`,
+          # `tool-workflow/agent-end`, `subagent/descriptor` event kinds
+          # absent from the rc.1 unions; `Property 'data' does not exist on
+          # type 'never'`). Discipline: bump SUPPORTED ONLY in the same PR
+          # that adapts the source to the new host — a pin moved ahead of the
+          # code re-redds CI by design (that red means "adapt first").
+          SUPPORTED='0.2.2-rc.5'
+          DSH_VERSION="$SUPPORTED"
           # The install goes into a scratch prefix as the publish wave's OWN
           # closure: every @deepseek-ai/* range the resolved version declares
           # is pinned to its base version via npm overrides. A plain
@@ -87,15 +73,9 @@ jobs:
           #    the same tower, so one incomplete upstream wave (next=0.1.5-rc.3
           #    shipped without dsh-client-ui-sidebar-documentpreview@rc.3)
           #    poisons fresh installs of the OLDER, complete version too;
-          # 2. a wave with missing base versions fails HERE — instead of
-          #    redding CI on upstream's breakage — and falls back to the other
-          #    dist-tag; both ends uninstallable stays red (a real signal).
-          ALT=""
-          if [ "$DSH_VERSION" != "$STABLE" ]; then
-            ALT="$STABLE"
-          elif [ -n "$RC" ] && [ "$RC" != "$DSH_VERSION" ]; then
-            ALT="$RC"
-          fi
+          # 2. a wave with missing base versions fails HERE — redding CI is
+          #    the real signal; there is no fallback to another dist-tag
+          #    (installing an unsupported version was never a real fallback).
           DSH_DIR="${RUNNER_TEMP:-/tmp}/dsh-cli-install"
           install_dsh() {
             local ver="$1" dir="$2"
@@ -118,16 +98,8 @@ jobs:
             ' "$ver" "$dir"
             (cd "$dir" && npm install --no-audit --no-fund >/dev/null)
           }
-          echo "dsh closure: ${DSH_VERSION}"
-          if ! install_dsh "$DSH_VERSION" "$DSH_DIR"; then
-            if [ -z "$ALT" ]; then
-              echo "::error:: dsh@${DSH_VERSION} won't install and there is no other dist-tag to fall back to"
-              exit 1
-            fi
-            echo "::warning:: dsh@${DSH_VERSION} won't install (incomplete upstream publish wave?) — falling back to ${ALT}"
-            DSH_DIR="${RUNNER_TEMP:-/tmp}/dsh-cli-install-fallback"
-            install_dsh "$ALT" "$DSH_DIR" || { echo "::error:: neither ${DSH_VERSION} nor ${ALT} installs"; exit 1; }
-          fi
+          echo "dsh closure: ${DSH_VERSION} (pinned to the supported host)"
+          install_dsh "$DSH_VERSION" "$DSH_DIR" || { echo "::error:: dsh@${DSH_VERSION} won't install — fix the upstream publish wave or move SUPPORTED together with a host-adaptation PR"; exit 1; }
           # Later steps (link-dsh-closure, boot smoke) use the scratch CLI.
           echo "${DSH_DIR}/node_modules/.bin" >> "$GITHUB_PATH"
           echo "DSH_CLOSURE_DIR=${DSH_DIR}/node_modules/@deepseek-ai" >> "$GITHUB_ENV"
