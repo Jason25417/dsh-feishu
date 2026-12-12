@@ -186,10 +186,10 @@ test('navbarEntry defaults to show in both the schema and resolveConfig', () => 
   assert.throws(() => resolveConfig({ navbarEntry: 'always' }, {}), /navbarEntry/)
 })
 
-test('VOLATILE_KEYS / NON_VOLATILE_KEYS / PLAIN_SECRET_KEYS are disjoint and cover all 18 schema keys', () => {
+test('VOLATILE_KEYS / NON_VOLATILE_KEYS / PLAIN_SECRET_KEYS are disjoint and cover all 19 schema keys', () => {
   const schemaKeys = Object.keys(Config({}))
   const all = [...VOLATILE_KEYS, ...NON_VOLATILE_KEYS, ...PLAIN_SECRET_KEYS]
-  assert.equal(schemaKeys.length, 18)
+  assert.equal(schemaKeys.length, 19)
   assert.equal(new Set(all).size, all.length, 'a key must not belong to two policy sets')
   assert.deepEqual([...all].sort(), [...schemaKeys].sort())
 })
@@ -198,6 +198,7 @@ test('validateConfigWrite accepts every non-volatile key with a valid value', ()
   const valid = {
     mode: 'on',
     domain: 'feishu',
+    baseUrl: 'http://127.0.0.1:8787',
     operators: ['ou_a'],
     stateScope: 'shared',
     appIdRef: 'DSH_FEISHU_APP_ID',
@@ -241,4 +242,36 @@ test('validateConfigWrite rejects invalid enum values, operator lists, and ref n
   assert.equal(REF_NAME_PATTERN.test('_ref1'), true)
   assert.equal(REF_NAME_PATTERN.test('1ref'), false)
   assert.equal(REF_NAME_PATTERN.test('dsh-feishu'), false)
+})
+
+// ------------------------------------------------- baseUrl injection seam (#19) --
+
+test('baseUrl seam: unset by default — official domains stay (zero default change)', () => {
+  assert.equal(resolveConfig({}, {}).baseUrl, undefined)
+  assert.equal(resolveConfig({ baseUrl: '' }, { DSH_FEISHU_BASE_URL: '' }).baseUrl, undefined)
+  assert.equal(resolveConfig({ baseUrl: '   ' }, {}).baseUrl, undefined)
+})
+
+test('baseUrl seam: config beats env override (same family as credentials)', () => {
+  const resolved = resolveConfig(
+    { baseUrl: 'http://127.0.0.1:8787' },
+    { DSH_FEISHU_BASE_URL: 'http://127.0.0.1:9999' },
+  )
+  assert.equal(resolved.baseUrl, 'http://127.0.0.1:8787')
+  assert.equal(
+    resolveConfig({}, { DSH_FEISHU_BASE_URL: 'http://127.0.0.1:9999' }).baseUrl,
+    'http://127.0.0.1:9999',
+  )
+  // Values are trimmed; schema rejects nothing else — a URL is just a string.
+  assert.equal(resolveConfig({ baseUrl: '  http://stub.local:1  ' }, {}).baseUrl, 'http://stub.local:1')
+})
+
+test('baseUrl seam: schema default is blank, non-volatile, panel-writable', () => {
+  assert.equal(Config({}).baseUrl, '')
+  assert.equal(validateConfigWrite('baseUrl', 'http://127.0.0.1:8787'), undefined)
+  assert.notEqual(validateConfigWrite('baseUrl', ''), undefined)
+  assert.notEqual(validateConfigWrite('baseUrl', '   '), undefined)
+  assert.notEqual(validateConfigWrite('baseUrl', 42), undefined)
+  // An unknown baseUrl-like typo still fails loud.
+  assert.throws(() => resolveConfig({ baseUrlTypo: 'x' }, {}), /unknown config key/)
 })

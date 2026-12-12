@@ -208,6 +208,14 @@ export interface LarkClientOptions {
   readonly appId: string
   readonly appSecret: string
   readonly domain: 'feishu' | 'lark'
+  /**
+   * Endpoint injection seam (issue #19): full OpenAPI base URL override,
+   * passed to the SDK as its `domain` (the SDK accepts `Domain | string` and
+   * non-enum strings pass through verbatim — token + REST endpoints derive
+   * from it). Points the client at a local stub for offline end-to-end tests;
+   * undefined keeps today's behavior (the `domain` enum decides).
+   */
+  readonly baseUrl?: string
   readonly onError?: LarkErrorSink
   /** Receives every SDK log line, bridged into the plugin's log channel. */
   readonly onLog?: LarkLogSink
@@ -264,6 +272,30 @@ function patchCardFrames(ws: unknown, onLog?: LarkLogSink): void {
 const SDK_CONNECTION_STATES: ReadonlySet<string> = new Set([
   'idle', 'connecting', 'connected', 'reconnecting', 'failed',
 ])
+
+/**
+ * The SDK `domain` value for these options: the baseUrl override verbatim
+ * (endpoint injection seam), else the official-domain enum — exactly the
+ * mapping used before the seam existed.
+ */
+function sdkDomainOf(options: LarkClientOptions): lark.Domain | string {
+  return options.baseUrl !== undefined && options.baseUrl !== ''
+    ? options.baseUrl
+    : options.domain === 'lark' ? lark.Domain.Lark : lark.Domain.Feishu
+}
+
+/**
+ * The SDK's fillApiPath replaces every `:<segment>` in the assembled URL
+ * (colon included) from `path` — an explicit PORT in a baseUrl stub endpoint
+ * (`http://127.0.0.1:8787`) matches that pattern and dies as a missing
+ * placeholder ("request miss <port> path argument"). Supplying the port as a
+ * placeholder whose replacement is `:<port>` keeps the URL byte-identical.
+ * The official domains carry no port, so undefined changes nothing.
+ */
+function pathSeamOf(options: LarkClientOptions): Record<string, string> | undefined {
+  const port = /:(\d+)(?=\/|\?|$)/.exec(options.baseUrl ?? '')?.[1]
+  return port === undefined ? undefined : { [port]: `:${port}` }
+}
 
 /** Clip an arbitrary thrown value into a short, safe, user-facing string. */
 function errorTextOf(error: unknown): string {
@@ -391,7 +423,7 @@ function defaultWsFactory(
   const ws = new lark.WSClient({
     appId: options.appId,
     appSecret: options.appSecret,
-    domain: options.domain === 'lark' ? lark.Domain.Lark : lark.Domain.Feishu,
+    domain: sdkDomainOf(options),
     loggerLevel: lark.LoggerLevel.warn,
     logger: sdkLogger,
     autoReconnect: true,
@@ -435,10 +467,13 @@ export class LarkClient implements LarkGateway {
   private readonly sleep: ((ms: number) => Promise<void>) | undefined
   private readonly wsFactory: (options: LarkClientOptions, onMessage: (data: unknown) => void, onError: LarkErrorSink) => LarkWsHandle
   private readonly status: ConnectionTracker
+  /** Port placeholder for baseUrl stub endpoints (see {@link pathSeamOf}); merged into every `path`. */
+  private readonly pathSeam: Record<string, string> | undefined
   private ws: LarkWsHandle | undefined
 
   constructor(options: LarkClientOptions) {
     this.options = options
+    this.pathSeam = pathSeamOf(options)
     // The caller's sink is unchanged, but WS-level errors also land in the
     // connection status's lastError so the panel can show WHY a connect failed.
     const sink = options.onError ?? (() => {})
@@ -455,7 +490,7 @@ export class LarkClient implements LarkGateway {
       appId: options.appId,
       appSecret: options.appSecret,
       appType: lark.AppType.SelfBuild,
-      domain: options.domain === 'lark' ? lark.Domain.Lark : lark.Domain.Feishu,
+      domain: sdkDomainOf(options),
       loggerLevel: lark.LoggerLevel.warn,
       logger: bridgeSdkLogger(options.onLog ?? (() => {})),
     })
@@ -510,6 +545,10 @@ export class LarkClient implements LarkGateway {
     try {
       const response = await requestFeishu(
         () => this.client.im.message.create({
+          // pathSeam rides as a spread: the create overload has no `path` in
+          // its types (path-less endpoint) while the runtime still routes it
+          // through fillApiPath — see pathSeamOf.
+          ...(this.pathSeam === undefined ? {} : { path: this.pathSeam }),
           params: { receive_id_type: 'chat_id' },
           data: {
             receive_id: chatId,
@@ -530,6 +569,8 @@ export class LarkClient implements LarkGateway {
     try {
       const response = await requestFeishu(
         () => this.client.im.message.create({
+          // Same spread-as-pathSeam note as sendText.
+          ...(this.pathSeam === undefined ? {} : { path: this.pathSeam }),
           params: { receive_id_type: 'chat_id' },
           data: {
             receive_id: chatId,
@@ -550,7 +591,7 @@ export class LarkClient implements LarkGateway {
     try {
       await requestFeishu(
         () => this.client.im.message.patch({
-          path: { message_id: messageId },
+          path: { ...this.pathSeam, message_id: messageId },
           data: { content: JSON.stringify(card) },
         }),
         { sleep: this.sleep },
@@ -573,7 +614,7 @@ export class LarkClient implements LarkGateway {
   async deleteCard(messageId: string): Promise<boolean> {
     try {
       await requestFeishu(
-        () => this.client.im.message.delete({ path: { message_id: messageId } }),
+        () => this.client.im.message.delete({ path: { ...this.pathSeam, message_id: messageId } }),
         { sleep: this.sleep },
       )
       return true
@@ -587,7 +628,7 @@ export class LarkClient implements LarkGateway {
     try {
       await requestFeishu(
         () => this.client.im.messageReaction.create({
-          path: { message_id: messageId },
+          path: { ...this.pathSeam, message_id: messageId },
           data: { reaction_type: { emoji_type: emojiType } },
         }),
         { sleep: this.sleep },
@@ -602,7 +643,7 @@ export class LarkClient implements LarkGateway {
       const response = await requestFeishu(
         () => this.client.im.messageResource.get({
           params: { type: 'image' },
-          path: { message_id: messageId, file_key: imageKey },
+          path: { ...this.pathSeam, message_id: messageId, file_key: imageKey },
         }),
         { sleep: this.sleep },
       )
