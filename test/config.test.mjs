@@ -272,6 +272,19 @@ test('baseUrl seam: schema default is blank, non-volatile, panel-writable', () =
   assert.notEqual(validateConfigWrite('baseUrl', ''), undefined)
   assert.notEqual(validateConfigWrite('baseUrl', '   '), undefined)
   assert.notEqual(validateConfigWrite('baseUrl', 42), undefined)
+  assert.throws(() => Config({ baseUrl: 42 }), TypeError)
   // An unknown baseUrl-like typo still fails loud.
   assert.throws(() => resolveConfig({ baseUrlTypo: 'x' }, {}), /unknown config key/)
+})
+
+test('baseUrl seam: panel write rejects scheme-less / non-http(s) values', () => {
+  // A scheme-less value would brick the next startup (REST + WS endpoint
+  // discovery both point at it), so the write gate demands http(s)://.
+  assert.notEqual(validateConfigWrite('baseUrl', '127.0.0.1:8787'), undefined)
+  assert.notEqual(validateConfigWrite('baseUrl', 'localhost:8787'), undefined)
+  assert.notEqual(validateConfigWrite('baseUrl', 'ftp://127.0.0.1:8787'), undefined)
+  // The error message names the actual requirement.
+  assert.match(validateConfigWrite('baseUrl', '127.0.0.1:8787'), /http:\/\/ or https:\/\//)
+  // WS (non-http) schemes and surrounding whitespace are handled consistently.
+  assert.equal(validateConfigWrite('baseUrl', '  https://stub.internal:8787  '), undefined)
 })

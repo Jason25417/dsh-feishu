@@ -333,7 +333,7 @@ The sidebar entry is hidden only by `navbarEntry: hide`.
 | `navbarEntry` | `"show"` | Sidebar settings-entry visibility: `show` always shows it, `hide` always hides it, `auto` behaves like `show` (hot-applied) |
 | `stateScope` | `"shared"` | State-file scope: `shared` keeps the single `~/.dsh/dsh-feishu-state.json`; `isolated` uses one state file per dsh profile. Decided at startup (non-volatile) |
 | `appIdRef` / `appSecretRef` | `DSH_FEISHU_APP_ID/SECRET` | credentials ref names |
-| `baseUrl` | unset (official domain) | OpenAPI base URL override — offline/e2e injection seam (issue #19): points the SDK's token + REST endpoints at a local stub, e.g. `http://127.0.0.1:8787`. Unset in production this changes nothing. Env override: `DSH_FEISHU_BASE_URL` |
+| `baseUrl` | unset (official domain) | OpenAPI base URL override — offline/e2e injection seam (issue #19): points the SDK's token + REST endpoints at a local stub, e.g. `http://127.0.0.1:8787`. It also redirects WS endpoint discovery (`<baseUrl>/callback/ws/endpoint`): against a pure-HTTP stub, inject `wsFactory` (test usage) or accept a permanent WS reconnect loop; proxy setups must forward that path. Unset in production this changes nothing. Env fallback (config wins): `DSH_FEISHU_BASE_URL` |
 
 Credential resolution order: plaintext in patch > `DSH_FEISHU_APP_ID/SECRET` env
 vars > the credentials service.

@@ -307,7 +307,7 @@ Plugins 页里的配置行入口保留，渲染的是同一个页面。页面上
 | `navbarEntry` | `"show"` | 左侧导航栏配置入口显隐：`show` 总是显示 / `hide` 总是隐藏 / `auto` 等同 `show`（可热改） |
 | `stateScope` | `"shared"` | 状态文件作用域：`shared` 用单一 `~/.dsh/dsh-feishu-state.json` / `isolated` 每个 dsh profile 一份；启动时决定，非 volatile |
 | `appIdRef` / `appSecretRef` | `DSH_FEISHU_APP_ID/SECRET` | credentials ref 名 |
-| `baseUrl` | 未设置（官方域名） | OpenAPI base URL 覆盖——离线/端到端注入缝（issue #19）：把 SDK 的 token + REST 端点指向本地 stub（如 `http://127.0.0.1:8787`）。生产不设置时行为完全不变。Env override：`DSH_FEISHU_BASE_URL` |
+| `baseUrl` | 未设置（官方域名） | OpenAPI base URL 覆盖——离线/端到端注入缝（issue #19）：把 SDK 的 token + REST 端点指向本地 stub（如 `http://127.0.0.1:8787`）。同时会重定向 WS 端点发现（`<baseUrl>/callback/ws/endpoint`）：纯 HTTP stub 场景须注入 `wsFactory`（测试用法）或接受 WS 永久重连循环；代理场景需转发该路径。生产不设置时行为完全不变。Env fallback（config 优先）：`DSH_FEISHU_BASE_URL` |
 
 凭证解析优先级：patch 明文 > 环境变量 `DSH_FEISHU_APP_ID/SECRET` > credentials 服务。
 

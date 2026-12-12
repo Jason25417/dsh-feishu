@@ -40,7 +40,7 @@ export interface Config {
    * `http://127.0.0.1:8787`. Credential-injection seam: pair with
    * DSH_FEISHU_APP_ID/DSH_FEISHU_APP_SECRET to arm against the stub. Unset in
    * production, this changes nothing (the hardcoded official domains stay).
-   * Override: DSH_FEISHU_BASE_URL.
+   * Env fallback (config wins): DSH_FEISHU_BASE_URL.
    */
   baseUrl?: string
   /** Status-card update beat in ms (default 5000 — pseudo-streaming; clamped to [5000, 600000]). */
@@ -138,8 +138,9 @@ export const Config = z.object({
   appSecret: z.string().default(''),
   appIdRef: z.string().default('DSH_FEISHU_APP_ID'),
   appSecretRef: z.string().default('DSH_FEISHU_APP_SECRET'),
-  // Identity-family key (like domain/mode): NOT volatile — the endpoint is
-  // fixed at startup, never live-edited from the settings page.
+  // Identity-family key (like domain/mode): NOT volatile, but panel-writable
+  // via config/write — edits land in the config file and take effect on the
+  // next restart/re-arm, not on the live session.
   baseUrl: z.string().default(''),
   statusIntervalMs: z.number().min(5000).max(600000).step(1).default(5000).volatile(),
   bodySegmentChars: z.number().min(500).max(30000).step(1).default(3500).volatile(),
@@ -315,11 +316,14 @@ export function validateConfigWrite(key: string, value: unknown): string | undef
         ? undefined
         : `${key} must match ${REF_NAME_PATTERN.source}`
     case 'baseUrl':
-      // Injection seam (issue #19): any non-empty string endpoint is legal —
-      // the stub decides its own URL shape. Clearing happens via patch/env.
-      return typeof value === 'string' && value.trim() !== ''
+      // Injection seam (issue #19): any http(s) endpoint is legal — the stub
+      // decides its own URL shape. Panel-write gate only: resolve-level
+      // env/config values are not re-checked here (seam flexibility; a bad
+      // value is rejected at the write, not silently degraded). Clearing
+      // happens via patch/env.
+      return typeof value === 'string' && value.trim() !== '' && /^https?:\/\//.test(value.trim())
         ? undefined
-        : 'baseUrl must be a non-empty URL string'
+        : 'baseUrl must be a non-empty http:// or https:// URL string'
     default:
       return `unknown config key "${key}"`
   }
