@@ -501,6 +501,9 @@ export function apply(ctx: Context, config: Config = {}): void {
           appId: creds.appId,
           appSecret: creds.appSecret,
           domain: policy.domain,
+          // Endpoint injection seam (issue #19): undefined in production —
+          // the SDK keeps its official domains; set only via config/env.
+          baseUrl: policy.baseUrl,
           onError: (what, error) => ctx.logger.warn('dsh-feishu: %s failed: %o', what, error),
           // Bridge SDK log lines into the plugin channel so nothing from the
           // Lark SDK ever touches the console/stderr behind the TUI's back.

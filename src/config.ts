@@ -33,6 +33,16 @@ export interface Config {
   appIdRef?: string
   /** Credentials-service ref for the app secret (default `DSH_FEISHU_APP_SECRET`). */
   appSecretRef?: string
+  /**
+   * Feishu OpenAPI base URL override (default unset = the official domain for
+   * `domain`). Injection seam for offline end-to-end tests (issue #19): point
+   * the SDK's REST + token endpoints at a local stub, e.g.
+   * `http://127.0.0.1:8787`. Credential-injection seam: pair with
+   * DSH_FEISHU_APP_ID/DSH_FEISHU_APP_SECRET to arm against the stub. Unset in
+   * production, this changes nothing (the hardcoded official domains stay).
+   * Env fallback (config wins): DSH_FEISHU_BASE_URL.
+   */
+  baseUrl?: string
   /** Status-card update beat in ms (default 5000 — pseudo-streaming; clamped to [5000, 600000]). */
   statusIntervalMs?: number
   /**
@@ -128,6 +138,10 @@ export const Config = z.object({
   appSecret: z.string().default(''),
   appIdRef: z.string().default('DSH_FEISHU_APP_ID'),
   appSecretRef: z.string().default('DSH_FEISHU_APP_SECRET'),
+  // Identity-family key (like domain/mode): NOT volatile, but panel-writable
+  // via config/write — edits land in the config file and take effect on the
+  // next restart/re-arm, not on the live session.
+  baseUrl: z.string().default(''),
   statusIntervalMs: z.number().min(5000).max(600000).step(1).default(5000).volatile(),
   bodySegmentChars: z.number().min(500).max(30000).step(1).default(3500).volatile(),
   resumeListStyle: z.union([z.const('auto'), z.const('table'), z.const('list')]).default('auto').volatile(),
@@ -201,6 +215,7 @@ export function liveConfig(config: Config): LiveConfig {
   // per-key getters re-read on every property access instead.
   const KEYS = [
     'mode', 'domain', 'operators', 'appId', 'appSecret', 'appIdRef', 'appSecretRef',
+    'baseUrl',
     'statusIntervalMs', 'bodySegmentChars', 'resumeListStyle', 'btwContextMessages',
     'backgroundPush', 'roundButtons', 'toolDetail', 'askRace', 'askRouterTakeover',
     'navbarEntry', 'stateScope',
@@ -224,6 +239,8 @@ export interface ResolvedConfig {
   readonly appSecret: string | undefined
   readonly appIdRef: string
   readonly appSecretRef: string
+  /** Base URL override for the OpenAPI endpoints; undefined = official domain. */
+  readonly baseUrl: string | undefined
   readonly statusIntervalMs: number
   readonly bodySegmentChars: number
   readonly resumeListStyle: 'auto' | 'table' | 'list'
@@ -239,6 +256,7 @@ export interface ResolvedConfig {
 
 const CONFIG_KEYS: ReadonlySet<string> = new Set([
   'mode', 'domain', 'operators', 'appId', 'appSecret', 'appIdRef', 'appSecretRef',
+  'baseUrl',
   'statusIntervalMs', 'bodySegmentChars', 'resumeListStyle', 'btwContextMessages',
   'backgroundPush', 'roundButtons', 'toolDetail', 'askRace', 'askRouterTakeover',
   'navbarEntry', 'stateScope',
@@ -258,6 +276,7 @@ export const VOLATILE_KEYS: readonly string[] = [
 /** Keys the panel's `config/write` route may edit (identity + credential refs). */
 export const NON_VOLATILE_KEYS: readonly string[] = [
   'mode', 'domain', 'operators', 'stateScope', 'appIdRef', 'appSecretRef',
+  'baseUrl',
 ]
 
 /** Plaintext credentials are never writable from the settings page. */
@@ -296,6 +315,15 @@ export function validateConfigWrite(key: string, value: unknown): string | undef
       return typeof value === 'string' && REF_NAME_PATTERN.test(value)
         ? undefined
         : `${key} must match ${REF_NAME_PATTERN.source}`
+    case 'baseUrl':
+      // Injection seam (issue #19): any http(s) endpoint is legal — the stub
+      // decides its own URL shape. Panel-write gate only: resolve-level
+      // env/config values are not re-checked here (seam flexibility; a bad
+      // value is rejected at the write, not silently degraded). Clearing
+      // happens via patch/env.
+      return typeof value === 'string' && value.trim() !== '' && /^https?:\/\//.test(value.trim())
+        ? undefined
+        : 'baseUrl must be a non-empty http:// or https:// URL string'
     default:
       return `unknown config key "${key}"`
   }
@@ -386,6 +414,13 @@ export function resolveConfig(config: Config | undefined, env: NodeJS.ProcessEnv
   const appSecretRef = config?.appSecretRef !== undefined && REF_NAME_PATTERN.test(config.appSecretRef)
     ? config.appSecretRef
     : 'DSH_FEISHU_APP_SECRET'
+  // Endpoint injection seam (issue #19): config beats env (first-wins, same
+  // family as the credentials above). Blank/unset → undefined → the SDK keeps
+  // its hardcoded official domain: zero behavior change by default.
+  const configBaseUrl = config?.baseUrl?.trim()
+  const baseUrl = configBaseUrl !== undefined && configBaseUrl !== ''
+    ? configBaseUrl
+    : envString(env, 'DSH_FEISHU_BASE_URL')
   return Object.freeze({
     mode: config?.mode === 'off' ? 'off' : 'on',
     domain,
@@ -396,6 +431,7 @@ export function resolveConfig(config: Config | undefined, env: NodeJS.ProcessEnv
       : envString(env, 'DSH_FEISHU_APP_SECRET'),
     appIdRef,
     appSecretRef,
+    baseUrl,
     statusIntervalMs,
     bodySegmentChars,
     resumeListStyle,
