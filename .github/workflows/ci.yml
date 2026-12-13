@@ -45,25 +45,22 @@ jobs:
           # The supported dsh host is an EXPLICIT constant, deliberately NOT
           # derived from package.json — neither pin in this repo names the
           # host the source is adapted to:
-          #   - peerDependencies floors @deepseek-ai/dsh-skill at
-          #     >=0.2.2-rc.1: a compatibility FLOOR ("oldest host tolerated"),
-          #     not the host the current source is verified against;
-          #   - devDependencies pins dsh-skill@0.2.2-rc.2: a stale typecheck
-          #     baseline that lags the actually verified host.
-          # Shipped 0.23.1 was verified against the 0.2.2-rc.5 host — hence
-          # SUPPORTED below.
+          #   - peerDependencies `>=0.3.0-rc.1 <0.4.0` is a compatibility RANGE,
+          #     not a claim that every version in it was verified;
+          #   - devDependencies pins dsh-skill@0.3.0-rc.1: the typecheck baseline
+          #     for the adapted source.
+          # The 0.25.0 source was adapted to the 0.3.0-rc.1 type surface in the
+          # SAME PR as this bump (module augmentation moved to
+          # `@deepseek-ai/dsh-session/types`, engines floor raised to Node
+          # 24.22.3) — hence SUPPORTED below. This exact closure is what check,
+          # the full test suite and the real-dsh boot smoke verify here.
           # Policy (2026-12-12, incident 2): the closure is PINNED; floating
-          # newest-of(latest, next) is retired. History: the float dated from
-          # 2026-09-03 (rc.8 lesson: a hand-pinned rc went stale); on
-          # 2026-12-12 upstream hung 0.3.0-rc.1 on `next`, the float picked
-          # it, and the rc.1 type surface broke this source (CI run
-          # 48989486751: `llm/retry`, `tool-workflow/agent-start`,
-          # `tool-workflow/agent-end`, `subagent/descriptor` event kinds
-          # absent from the rc.1 unions; `Property 'data' does not exist on
-          # type 'never'`). Discipline: bump SUPPORTED ONLY in the same PR
-          # that adapts the source to the new host — a pin moved ahead of the
-          # code re-redds CI by design (that red means "adapt first").
-          SUPPORTED='0.2.2-rc.5'
+          # newest-of(latest, next) is retired. History: a float once picked up
+          # an unverified rc.1 type surface and reddened CI (run 48989486751);
+          # the rule since: bump SUPPORTED ONLY in the same PR that adapts the
+          # source — a pin moved ahead of the code re-redds CI by design (that
+          # red means "adapt first").
+          SUPPORTED='0.3.0-rc.1'
           DSH_VERSION="$SUPPORTED"
           # The install goes into a scratch prefix as the publish wave's OWN
           # closure: every @deepseek-ai/* range the resolved version declares
