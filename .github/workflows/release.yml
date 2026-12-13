@@ -213,25 +213,40 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # Full fetch so the annotated tag object is available for the
-          # tag-message extraction step below. fetch-depth alone does NOT
-          # fetch tags — without fetch-tags, `git tag -l` only sees the
-          # lightweight ref and falls back to the commit subject.
           fetch-depth: 0
-          fetch-tags: true
 
-      - name: Read tag message
-        id: tag_message
+      - name: Extract release notes from CHANGELOG
+        id: changelog
         env:
           TAG: ${{ github.ref_name }}
+        # The GitHub Release body comes from CHANGELOG.md's `## [x.y.z]` block,
+        # NOT from the tag annotation. A tag ref can be re-pushed with a different
+        # annotation between the publish and release jobs (a real 0.25.0
+        # incident: my annotated tag was overwritten by a second `release v0.25.0`
+        # tag 45s later), and `git tag -l` then yields the commit subject instead
+        # of release notes. CHANGELOG is versioned in the checkout and cannot
+        # drift from the tag the way a mutable tag object can.
         run: |
+          VERSION="${TAG#v}"
+          # Take everything from `## [VERSION]` up to the next `## [` heading.
+          # Fall back to the tag name alone if the section is absent, then let
+          # the readback guard below fail the job rather than publish an empty
+          # or misleading body.
+          BODY="$(awk -v v="$VERSION" '
+            $0 ~ "^## \\[" v "\\]" {capture=1; print; next}
+            capture && /^## \[/ {exit}
+            capture {print}
+          ' CHANGELOG.md)"
+          if [ -z "$BODY" ]; then
+            echo "::error::no CHANGELOG section found for [$VERSION] — refusing to create a release with an empty body"
+            exit 1
+          fi
           {
-            echo 'BODY<<EOF_TAG_MESSAGE'
-            # Annotated tag → its message; lightweight tag → falls back to the
-            # commit message.
-            git tag -l --format='%(contents:subject)%0a%0a%(contents:body)' "$TAG"
-            echo 'EOF_TAG_MESSAGE'
+            echo 'BODY<<EOF_CHANGELOG'
+            echo "$BODY"
+            echo 'EOF_CHANGELOG'
           } >> "$GITHUB_OUTPUT"
+          echo "release notes: ${#BODY} chars from CHANGELOG.md [$VERSION]"
 
       # Skip if the release was already created (e.g. manually after a failed
       # run) — re-creating would overwrite that body with the tag message.
@@ -253,7 +268,28 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
-          BODY: ${{ steps.tag_message.outputs.BODY }}
+          BODY: ${{ steps.changelog.outputs.BODY }}
         # A hyphen-suffixed tag (rc/alpha/…) creates a prerelease GitHub
         # Release — the Releases page keeps stable versions front and center.
         run: gh release create "$TAG" --title "$TAG" --notes "$BODY" ${{ contains(github.ref_name, '-') && '--prerelease' || '' }}
+
+      - name: Verify the release body is the CHANGELOG notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        # Readback is the only acceptance signal: publish/create exit codes are
+        # never trusted (a 0.25.0 incident had a green create with a merge-commit
+        # title as the body). Fail if the stored body is empty, a bare commit
+        # title, or otherwise unrelated to this version.
+        run: |
+          VERSION="${TAG#v}"
+          BODY="$(gh release view "$TAG" --json body --jq .body)"
+          if [ -z "$BODY" ] || printf '%s' "$BODY" | grep -q '^Merge pull request '; then
+            echo "::error::release $TAG has an empty or commit-title body: $BODY"
+            exit 1
+          fi
+          if ! printf '%s' "$BODY" | grep -qF "$VERSION"; then
+            echo "::error::release $TAG body does not mention version $VERSION"
+            exit 1
+          fi
+          echo "verified: $TAG body is the CHANGELOG release notes (${#BODY} chars)"
