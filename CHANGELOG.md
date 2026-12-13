@@ -3,7 +3,11 @@
 All notable changes to dsh-feishu are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.25.0] - 2026-12-13
+
+### ⚠️ Breaking requirements / 要求变更
+
+- **This release targets the dsh 0.3.0-rc.1 host line and Node 24.22.3+.** `peerDependencies[@deepseek-ai/dsh-skill]` moved from `>=0.2.2-rc.1` to `>=0.3.0-rc.1 <0.4.0`, and `engines.node` from `>=22.19.0` to `^24.22.3 || >=26.13.1`. CI and the publish gate now pin the supported closure to `0.3.0-rc.1` (previously `0.2.2-rc.5`), so typecheck, tests and the real-dsh boot smoke all verify against that host. **Users still on dsh 0.2.2-rc.5 or Node 22 stay on 0.24.0** — this package is no longer verified there. The source adaptation is the module augmentation moving to `@deepseek-ai/dsh-session/types`.
 
 ### Fixed
 - **Answers to a pending ask on an unbound session are no longer silently discarded (fan56/dsh-feishu#26).** When the host dispatches an ask from a session the phone is not bound to, the phone now sends one explicit notice card (naming the session and the questions) and logs a warn instead of leaving the operator to wonder where their answer went. Any later text/image that could be mistaken for that answer gets a second 「回答未投递」 card naming the still-waiting session; a tap on a stale/unknown ask card gets an explicit receipt too. Deduped by session + question ids so host replays never double-notify, and forgotten as soon as the delegated chain settles (answered elsewhere) so no false receipts follow after the fact; suppressed entirely (log-only) by `/feishu-plugin ask off`, `/mute` of the asking session, or no operator chat. The undelivered receipt card is sent only after a message/image was actually delivered; paths that do not deliver (unbound refusal, read-only queue) are covered by their own reply text instead. This is a receipt-only fix — bridging the answer to the unbound session needs a host-side open-state answer RPC and remains out of scope.
