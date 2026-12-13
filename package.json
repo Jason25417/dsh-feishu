@@ -1,6 +1,6 @@
 {
   "name": "@aiwayds/dsh-feishu",
-  "version": "0.23.1",
+  "version": "0.25.0",
   "description": "dsh plugin: drive an existing dsh session from Feishu/Lark — round cards, interactive resume, ask-user cards, steer (outbound-only WebSocket bot)",
   "type": "module",
   "main": "lib/index.js",
@@ -50,7 +50,7 @@
     "qrcode-terminal": "^0.12.0"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-skill": ">=0.2.2-rc.1"
+    "@deepseek-ai/dsh-skill": ">=0.3.0-rc.1 <0.4.0"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/dsh-skill": {
@@ -58,7 +58,7 @@
     }
   },
   "devDependencies": {
-    "@deepseek-ai/dsh-skill": "0.2.2-rc.2",
+    "@deepseek-ai/dsh-skill": "0.3.0-rc.1",
     "@types/node": "^24.0.0",
     "typescript": "~5.9.0"
   },
