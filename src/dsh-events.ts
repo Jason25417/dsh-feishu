@@ -14,7 +14,7 @@
 import type {} from '@deepseek-ai/dsh-tool-todo'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 
-declare module '@deepseek-ai/dsh-session' {
+declare module '@deepseek-ai/dsh-session/types' {
   interface SessionEventMap {
     'tool-workflow/agent-start': ToolWorkflowAgentStartData
     'tool-workflow/agent-end': ToolWorkflowAgentEndData
