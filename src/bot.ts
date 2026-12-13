@@ -140,6 +140,15 @@ import type { StateStore } from './state-store.ts'
 import { clipLine, segmentText } from './text.ts'
 import { imageExtensionOf, sniffImageMediaType } from './image.ts'
 import { foldPushEvent, initialPushTrack, pushCauseLabel, shouldPush, type PushTrack } from './push.ts'
+import {
+  buildAnswerUndeliveredCard,
+  buildForeignAskNoticeCard,
+  buildStaleAnswerCard,
+  ForeignAskRegistry,
+  foreignAskLabel,
+  type ForeignAsk,
+  type ForeignAskRequestLike,
+} from './foreign-ask.ts'
 
 /** Structural view of the host's attachment service (dsh-attachment ctx service). */
 interface AttachmentsLike {
@@ -311,6 +320,8 @@ export class FeishuBot {
   private routeBackfilledFor: string | undefined
   /** Live ask-user questions keyed by the card's question id. */
   private readonly pendingAsks = new Map<string, PendingAsk>()
+  /** Issue #26: asks from sessions the phone cannot claim (notice/undelivered receipts). */
+  private readonly foreignAsks: ForeignAskRegistry
   /** ask() request object → question id (router settled() arrives per-request). */
   private readonly askRequestIds = new WeakMap<object, string>()
   /** The interactive /resume picker card awaiting a form submit. */
@@ -369,6 +380,7 @@ export class FeishuBot {
     this.store = deps.store
     this.allowlist = deps.allowlist
     this.now = deps.now ?? Date.now
+    this.foreignAsks = new ForeignAskRegistry(this.now)
     this.repair = deps.repair ?? defaultRepairBackend
     this.selectors = new SelectorManager({
       // Card ops ride the same serial chain as every other card lifecycle
@@ -1688,6 +1700,30 @@ export class FeishuBot {
     return this.injectContent([{ type: 'text', text }])
   }
 
+  /**
+   * Issue #26 receipt: when a foreign ask is still pending, tell the operator
+   * explicitly that the message they just sent did NOT answer it. Never throws
+   * and never blocks the normal delivery path (the main reply already ran).
+   *
+   * CALL ONLY AFTER A SUCCESSFUL DELIVERY (steered/opened prompt, injected
+   * image). On queued/read-only/refused paths the text reply already says the
+   * message was not delivered and names the pending ask — a second card here
+   * would both contradict that reply and duplicate it (R6).
+   */
+  private async notifyUndelivered(reason: 'prompt' | 'image'): Promise<void> {
+    try {
+      const state = this.store.get()
+      if (state.askSilent === true) return // global ask-card silence — log only
+      const asks = this.liveForeignAsks()
+      if (asks.length === 0) return
+      const chatId = state.lastChatId
+      if (chatId === undefined) return
+      await this.chain(() => this.lark.sendCard(chatId, buildAnswerUndeliveredCard(asks, reason)))
+    } catch (error) {
+      this.ctx.logger.warn('dsh-feishu: undelivered-answer receipt failed: %o', error)
+    }
+  }
+
   private async handlePrompt(message: InboundMessage, text: string): Promise<void> {
     if (text === '') return
     if (this.binder.isReadOnlyView()) {
@@ -1701,13 +1737,25 @@ export class FeishuBot {
         `已排队（第 ${this.binder.outboxSize()} 条）：该会话正由另一进程驱动，`
         + '对面释放后自动接管并发出；/resume 或 /new 可切换。',
       )
+      // R6: nothing was delivered here — it is QUEUED. The reply above already
+      // says so; an "answer not delivered" card would contradict it.
       return
     }
     const outcome = await this.injectPrompt(text)
     if (outcome === 'refused') {
       // Watching can no longer reach here (queued above); refusal means no
-      // live binding.
-      await this.reply('尚未绑定会话。发 /resume 查看并进入一个会话；/help 查看命令。')
+      // live binding. #26: point at the still-waiting foreign ask instead of
+      // a generic "unbound" line — the operator may be trying to answer it.
+      const asks = this.liveForeignAsks()
+      const names = asks.map(foreignAskLabel)
+      await this.reply(
+        names.length > 0
+          ? `尚未绑定会话，这条消息没有投递。${names.join('、')} 的提问仍在等待回答，请在电脑端对应会话里回答。`
+          : '尚未绑定会话。发 /resume 查看并进入一个会话；/help 查看命令。',
+      )
+      // R6: the reply above already names the still-waiting ask AND says the
+      // message was not delivered. No second card — it used to claim the
+      // opposite ("已投递") and duplicate the notice.
       return
     }
     if (outcome === 'opened') {
@@ -1716,6 +1764,7 @@ export class FeishuBot {
       this.turnOriginMessageId = message.messageId
     }
     await this.lark.react(message.messageId, EMOJI_SEEN)
+    await this.notifyUndelivered('prompt')
   }
 
   /**
@@ -1769,7 +1818,15 @@ export class FeishuBot {
     const block: ImageBlock = { type: 'image', attachment: ref }
     const outcome = await this.injectContent([block])
     if (outcome === 'refused') {
-      await this.reply('尚未绑定会话。发 /resume 进入一个会话后再发图。')
+      const asks = this.liveForeignAsks()
+      const names = asks.map(foreignAskLabel)
+      await this.reply(
+        names.length > 0
+          ? `尚未绑定会话，这张图片没有投递。${names.join('、')} 的提问仍在等待回答，请在电脑端对应会话里回答。`
+          : '尚未绑定会话。发 /resume 进入一个会话后再发图。',
+      )
+      // R6: image was NOT injected — the reply above says so and names the
+      // pending ask; a "图片已注入" card here would be false.
       return
     }
     if (outcome === 'opened') {
@@ -1777,6 +1834,7 @@ export class FeishuBot {
       this.turnOriginMessageId = message.messageId
     }
     await this.lark.react(message.messageId, EMOJI_SEEN)
+    await this.notifyUndelivered('image')
   }
 
   /**
@@ -2603,7 +2661,13 @@ export class FeishuBot {
         name: 'feishu',
         claim: request => this.shouldClaimAsk(request),
         ask,
-        settled: (request, by) => this.dismissAsk(request, by),
+        settled: (request, by) => {
+          // #26: an ask we could not claim was answered by another surface
+          // (downstream answerer / another phone surface). Drop its entry so
+          // later messages stop claiming their answer was "not delivered".
+          this.foreignAsks.forget(request)
+          this.dismissAsk(request, by)
+        },
       })
       this.cleanupFns.push(dispose)
       return
@@ -2625,9 +2689,16 @@ export class FeishuBot {
       ), { prepend: true }))
       return
     }
-    this.cleanupFns.push(registerWaterfall('user-questions/request', (request, next) => (
-      this.shouldClaimAsk(request) ? ask(request) : next()
-    )))
+    this.cleanupFns.push(registerWaterfall('user-questions/request', async (request, next) => {
+      if (this.shouldClaimAsk(request)) return ask(request)
+      // #26: same downstream-settle cleanup as the race path (non-race mode).
+      const delegated = new Promise<AskUserQuestionAnswer>(resolve => resolve(next()))
+      delegated.then(
+        () => this.foreignAsks.forget(request),
+        () => this.foreignAsks.forget(request),
+      )
+      return delegated
+    }))
   }
 
   /**
@@ -2636,7 +2707,17 @@ export class FeishuBot {
    * the same tick and let the arbiter pick the first settle.
    */
   private raceAsk(request: AskRequestLike, next: () => Promise<AskUserQuestionAnswer>): Promise<AskUserQuestionAnswer> {
-    if (!this.shouldClaimAsk(request)) return next()
+    if (!this.shouldClaimAsk(request)) {
+      // #26: unclaimed → delegated downstream. When that chain settles the ask
+      // is answered (or failed) elsewhere; forget it so no false "undelivered"
+      // receipts follow for the next 6 hours.
+      const delegated = new Promise<AskUserQuestionAnswer>(resolve => resolve(next()))
+      delegated.then(
+        () => this.foreignAsks.forget(request),
+        () => this.foreignAsks.forget(request),
+      )
+      return delegated
+    }
     // next() starts the downstream chain synchronously; a synchronous throw
     // becomes a rejection via the Promise executor (§3.4.3).
     const downstream = new Promise<AskUserQuestionAnswer>(resolve => resolve(next()))
@@ -2681,12 +2762,74 @@ export class FeishuBot {
    */
   private shouldClaimAsk(request: { readonly agent?: { readonly session?: { readonly id?: unknown } } }): boolean {
     const state = this.store.get()
-    return shouldClaimAsk({
+    const claimed = shouldClaimAsk({
       askSilent: state.askSilent === true,
       mutedSessions: state.mutedSessions,
       boundSessionId: this.binder.getSessionId(),
       requestSessionId: request.agent?.session?.id,
     })
+    if (!claimed) this.observeForeignAsk(request)
+    return claimed
+  }
+
+  /**
+   * Issue #26: record an ask the phone cannot claim and, on first sight, send
+   * an explicit notice card + warn log. Without this the operator's answer was
+   * silently dropped (the ask is open on a DIFFERENT session, so no pending
+   * entry exists here). Deliberately a receipt only — no cross-session bridge.
+   *
+   * Only genuinely foreign asks are tracked: a bound ask delegated because of
+   * /mute or ask-off is INTENTIONALLY answered elsewhere, not a dead end.
+   * Silent/muted foreign asks are still tracked but produce no card (the
+   * operator opted out of phone notifications); the warn log stays.
+   */
+  private observeForeignAsk(request: { readonly agent?: { readonly session?: { readonly id?: unknown } }, readonly questions?: readonly AskUserQuestionItem[] }): void {
+    if (!Array.isArray(request.questions) || request.questions.length === 0) return
+    const questions = request.questions
+    const foreignRequest: ForeignAskRequestLike = { questions, agent: request.agent }
+    const state = this.store.get()
+    const bound = this.binder.getSessionId()
+    const asking = request.agent?.session?.id
+    // A present-but-EMPTY id is a malformed foreign id: shouldClaimAsk treats
+    // it as foreign (never the bound id), but existing tests assert that this
+    // degenerate path stays silent — no card, no label minted. Keep it that
+    // way: only well-formed ids (or a truly absent one on an unbound bot) get
+    // a notice.
+    if (asking === '') return
+    const askingId = asking === undefined || asking === null ? undefined : String(asking)
+    // Bound ask skipped by /mute or ask-off is not foreign — it is delegated
+    // to the other surfaces by the operator's own choice.
+    if (bound !== undefined && bound !== '' && (askingId === undefined || askingId === bound)) return
+    const observed = this.foreignAsks.observe(foreignRequest, this.askSourceLabel(request), request)
+    if (!observed.isNew) return
+    const label = foreignAskLabel(observed.ask)
+    this.ctx.logger.warn(
+      'dsh-feishu: ask from unbound session %s (%d question(s)) was not claimed — the phone cannot answer it (#26)',
+      label,
+      observed.ask.headers.length,
+    )
+    const silent = state.askSilent === true
+    const muted = observed.ask.sessionId !== undefined
+      && Array.isArray(state.mutedSessions)
+      && state.mutedSessions.includes(observed.ask.sessionId)
+    if (silent || muted) return
+    const chatId = state.lastChatId
+    if (chatId === undefined) return
+    this.foreignAsks.markNotified(observed.ask)
+    void this.chain(() => this.lark.sendCard(chatId, buildForeignAskNoticeCard([observed.ask])))
+      .catch(error => this.ctx.logger.warn('dsh-feishu: foreign-ask notice card failed: %o', error))
+  }
+
+  /**
+   * Live foreign asks after TTL pruning — used by the inbound receipt path.
+   * Muted sessions are filtered out: /mute means "no phone notices for this
+   * session", which must hold for receipts as well as for the first notice.
+   * Global ask silence is checked by the callers (it suppresses every card).
+   */
+  private liveForeignAsks(): readonly ForeignAsk[] {
+    const muted = this.store.get().mutedSessions
+    const mutedSet = Array.isArray(muted) ? new Set(muted) : new Set<string>()
+    return this.foreignAsks.list().filter(ask => ask.sessionId === undefined || !mutedSet.has(ask.sessionId))
   }
 
   /**
@@ -3135,7 +3278,21 @@ export class FeishuBot {
       return
     }
     const entry = this.pendingAsks.get(parsed.questionId)
-    if (entry === undefined) return
+    if (entry === undefined) {
+      // Issue #26: a tap on a stale/foreign ask card used to be dropped with
+      // zero feedback. Make the non-delivery explicit, but only for real asks
+      // (a non-operator's tap is still a silent no-op, per the card contract).
+      if (this.mayOperate(operator)) {
+        this.ctx.logger.warn('dsh-feishu: stale ask-card submit %s: answer not delivered (#26)', parsed.questionId)
+        const state = this.store.get()
+        const chatId = state.lastChatId
+        if (chatId !== undefined && state.askSilent !== true) {
+          void this.chain(() => this.lark.sendCard(chatId, buildStaleAnswerCard()))
+            .catch(error => this.ctx.logger.warn('dsh-feishu: stale-answer receipt failed: %o', error))
+        }
+      }
+      return
+    }
     if (!this.mayOperate(operator)) return
     const result = parseAskFormValue(entry.questions, parsed.formValue)
     if (result.kind === 'missing') {
