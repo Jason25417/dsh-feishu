@@ -35,6 +35,7 @@ const source = await readFile(SRC, 'utf8')
 const HOT_KEYS = [
   'statusIntervalMs', 'bodySegmentChars', 'resumeListStyle', 'btwContextMessages',
   'backgroundPush', 'roundButtons', 'toolDetail', 'askRace', 'askRouterTakeover',
+  'foreignAskAnswer', 'askTimeoutMs',
   'navbarEntry',
 ]
 const IDENTITY_KEYS = ['mode', 'domain', 'stateScope', 'operators', 'appIdRef', 'appSecretRef']
@@ -542,8 +543,8 @@ test('client: every config key has a label and an explanation in BOTH dictionari
       assert.notEqual(table[`explain_${key}`], '', `${lang}: non-empty explanation for ${key}`)
     }
   }
-  // src/config.ts CONFIG_KEYS is 18 keys: 10 volatile + 6 identity + 2 plaintext.
-  assert.equal(CONFIG_KEYS.length, 18)
+  // src/config.ts CONFIG_KEYS is 20 keys: 12 volatile + 6 identity + 2 plaintext.
+  assert.equal(CONFIG_KEYS.length, 20)
 })
 
 test('client: the row action rpc hits /api + feishu/<endpoint> with an empty payload', async () => {

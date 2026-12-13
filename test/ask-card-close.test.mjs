@@ -201,6 +201,35 @@ test('in-flight abort: card lands after abort → cached cancelled card recalled
   await settled
 })
 
+test('foreignAskAnswer=on: submitting a FOREIGN ask does not rotate the bound session card', async () => {
+  const { rec, gateway } = recordGateway()
+  const { bot, events } = makeBot({ gateway, config: { foreignAskAnswer: 'on' } })
+  bot.registerAskSurface()
+  // Give the bound session a live process card, so a spurious rotation would
+  // be observable as an extra sendCard (openCard) for the new card index.
+  bot.runState.running = true
+  bot.cardMessageId = 'om_live_card'
+  bot.cardIndex = 1
+  const foreignAsk = () => ({
+    questions: [{ id: 'q1', question: 'Proceed?', header: 'Go', options: [{ label: 'phone' }, { label: 'gui' }] }],
+    agent: { session: { id: 'foreign-9999' } },
+  })
+  const pending = events.listeners('user-questions/request')[0](
+    foreignAsk(), () => new Promise(() => {}),
+  )
+  await tick()
+  const sendsBeforeSubmit = rec.sends.length
+  assert.ok(sendsBeforeSubmit >= 1, 'foreign ask card delivered')
+  const qid = rec.sends.at(-1).body.elements[0].elements.at(-1).value.question_id
+  bot.onCardAction(submitAction(qid))
+  await tick()
+  assert.deepEqual(await pending, { answers: [{ id: 'q1', selected: ['phone'] }] })
+  // The ask card itself may close via patch/recall, but no NEW round card is
+  // opened (the bound session's live card must not rotate).
+  assert.equal(bot.cardIndex, 1, 'card index unchanged — no rotation for a foreign answer')
+  assert.equal(bot.cardMessageId, 'om_live_card', 'bound card message unchanged')
+})
+
 test('gateway without deleteCard capability degrades to terminal patch, no throw', async () => {
   const { rec, gateway } = recordGateway()
   delete gateway.deleteCard

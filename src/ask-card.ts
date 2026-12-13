@@ -311,6 +311,49 @@ export function buildAskAnsweredCard(questions: readonly AskUserQuestionItem[], 
   }
 }
 
+/**
+ * One-shot watchdog reminder for a still-pending ask card (`askTimeoutMs`).
+ * The card stays fully submittable — this is a nag, not a terminal state. The
+ * source label is reused verbatim from the original ask card so the operator
+ * can tell which session needs the answer.
+ *
+ * `waitSeconds` is the elapsed time in seconds: sub-minute waits render in
+ * seconds (「约 30 秒」), longer ones in whole minutes (「约 5 分钟」) so a
+ * short watchdog never rounds up to a misleading 「1 分钟」.
+ */
+export function buildAskTimeoutReminderCard(
+  questions: readonly AskUserQuestionItem[],
+  questionId: string,
+  waitSeconds: number,
+  sourceLabel?: string,
+): Schema2Card {
+  const waited = waitSeconds < 60 ? `${waitSeconds} 秒` : `${Math.round(waitSeconds / 60)} 分钟`
+  const where = sourceLabel === undefined || sourceLabel === ''
+    ? ''
+    : `（会话 ${sourceLabel}）`
+  return {
+    schema: '2.0',
+    config: { width_mode: 'fill' },
+    header: {
+      title: { tag: 'plain_text', content: '⏰ 提问仍未回答' },
+      subtitle: {
+        tag: 'plain_text',
+        content: `dsh · 已等待 ${waited} · 共 ${questions.length} 个问题`,
+      },
+      template: 'orange',
+    },
+    body: {
+      elements: [
+        {
+          tag: 'markdown',
+          content: `上方提问${where}已等待约 **${waited}**仍未回答。原卡片依旧可作答——直接提交即可。`,
+        },
+        askForm(questions, questionId),
+      ],
+    },
+  }
+}
+
 /** Why an ask card left the interactive state without an answer from here. */
 export type AskDismissReason = 'elsewhere' | 'cancelled'
 

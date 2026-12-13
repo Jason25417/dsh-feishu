@@ -142,6 +142,56 @@ test('askRace / askRouterTakeover are known config keys (typo guard stays intact
   assert.throws(() => resolveConfig({ askRouterTakeoverX: true }, {}), /unknown config key/)
 })
 
+// ------------------------------------- issue #26 ② foreignAskAnswer / ③ askTimeoutMs --
+
+test('foreignAskAnswer defaults to off and accepts off/on', () => {
+  assert.equal(resolveConfig({}, {}).foreignAskAnswer, 'off')
+  assert.equal(resolveConfig({ foreignAskAnswer: 'on' }, {}).foreignAskAnswer, 'on')
+  assert.equal(resolveConfig({ foreignAskAnswer: 'off' }, {}).foreignAskAnswer, 'off')
+})
+
+test('foreignAskAnswer env override reads on/off; junk is ignored; config wins', () => {
+  assert.equal(resolveConfig({}, { DSH_FEISHU_FOREIGN_ASK_ANSWER: 'on' }).foreignAskAnswer, 'on')
+  assert.equal(resolveConfig({}, { DSH_FEISHU_FOREIGN_ASK_ANSWER: 'off' }).foreignAskAnswer, 'off')
+  assert.equal(resolveConfig({}, { DSH_FEISHU_FOREIGN_ASK_ANSWER: 'junk' }).foreignAskAnswer, 'off')
+  assert.equal(
+    resolveConfig({ foreignAskAnswer: 'off' }, { DSH_FEISHU_FOREIGN_ASK_ANSWER: 'on' }).foreignAskAnswer,
+    'off',
+    'config wins over env',
+  )
+})
+
+test('foreignAskAnswer rejects an unknown value and is a known key (typo guard)', () => {
+  assert.throws(() => resolveConfig({ foreignAskAnswer: 'maybe' }, {}), /foreignAskAnswer/)
+  assert.throws(() => resolveConfig({ foreignAnswer: 'on' }, {}), /unknown config key/)
+})
+
+test('askTimeoutMs defaults to 0 (watchdog off)', () => {
+  assert.equal(resolveConfig({}, {}).askTimeoutMs, 0)
+})
+
+test('askTimeoutMs accepts 0..3600000 and rejects out-of-range / non-integers', () => {
+  assert.equal(resolveConfig({ askTimeoutMs: 1 }, {}).askTimeoutMs, 1)
+  assert.equal(resolveConfig({ askTimeoutMs: 3600000 }, {}).askTimeoutMs, 3600000)
+  assert.throws(() => resolveConfig({ askTimeoutMs: -1 }, {}), /askTimeoutMs/)
+  assert.throws(() => resolveConfig({ askTimeoutMs: 3600001 }, {}), /askTimeoutMs/)
+  assert.throws(() => resolveConfig({ askTimeoutMs: 1.5 }, {}), /askTimeoutMs/)
+})
+
+test('askTimeoutMs env override reads a number; junk is ignored; config wins', () => {
+  assert.equal(resolveConfig({}, { DSH_FEISHU_ASK_TIMEOUT_MS: '30000' }).askTimeoutMs, 30000)
+  assert.equal(resolveConfig({}, { DSH_FEISHU_ASK_TIMEOUT_MS: 'junk' }).askTimeoutMs, 0)
+  assert.equal(
+    resolveConfig({ askTimeoutMs: 5000 }, { DSH_FEISHU_ASK_TIMEOUT_MS: '30000' }).askTimeoutMs,
+    5000,
+    'config wins over env',
+  )
+})
+
+test('askTimeoutMs is a known key (typo guard stays intact)', () => {
+  assert.throws(() => resolveConfig({ askTimeOutMs: 100 }, {}), /unknown config key/)
+})
+
 test('DSH_FEISHU_OPERATORS is appended to config.operators (the documented env override actually reads)', () => {
   assert.deepEqual(resolveConfig({ operators: ['ou_a'] }, { DSH_FEISHU_OPERATORS: 'ou_b,ou_c' }).operators, ['ou_a', 'ou_b', 'ou_c'])
   assert.deepEqual(resolveConfig({}, { DSH_FEISHU_OPERATORS: 'ou_b' }).operators, ['ou_b'])
@@ -186,10 +236,10 @@ test('navbarEntry defaults to show in both the schema and resolveConfig', () => 
   assert.throws(() => resolveConfig({ navbarEntry: 'always' }, {}), /navbarEntry/)
 })
 
-test('VOLATILE_KEYS / NON_VOLATILE_KEYS / PLAIN_SECRET_KEYS are disjoint and cover all 19 schema keys', () => {
+test('VOLATILE_KEYS / NON_VOLATILE_KEYS / PLAIN_SECRET_KEYS are disjoint and cover all 21 schema keys', () => {
   const schemaKeys = Object.keys(Config({}))
   const all = [...VOLATILE_KEYS, ...NON_VOLATILE_KEYS, ...PLAIN_SECRET_KEYS]
-  assert.equal(schemaKeys.length, 19)
+  assert.equal(schemaKeys.length, 21)
   assert.equal(new Set(all).size, all.length, 'a key must not belong to two policy sets')
   assert.deepEqual([...all].sort(), [...schemaKeys].sort())
 })

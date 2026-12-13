@@ -3,6 +3,15 @@
 All notable changes to dsh-feishu are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.26.0] - 2026-12-13
+
+### Added
+- **The phone can now answer asks from sessions it is NOT bound to (fan56/dsh-feishu#26 ②).** New `foreignAskAnswer` setting (`"off"` by default; env override `DSH_FEISHU_FOREIGN_ASK_ANSWER`). Set it to `"on"` and the claim gate accepts a foreign session: the ask card is labelled 「未绑定 · <session>」 and the submitted answer is returned through the normal waterfall to the asking session — no host-side open-state RPC needed. `"off"` keeps the 0.25.0 explicit-receipt-only behaviour (a notice card + 「回答未投递」 receipts, never a cross-session bridge). Every other veto still holds with the switch on: global ask silence (`/feishu-plugin ask off`), `/mute` of the asking session, an empty/malformed request id, and an unbound bot all delegate as before.
+- **One-shot timeout reminder for a still-pending ask (fan56/dsh-feishu#26 ③).** New `askTimeoutMs` setting (milliseconds, range `[0, 3600000]`, default `0` = disabled; env override `DSH_FEISHU_ASK_TIMEOUT_MS`). After a delivered ask card has gone unanswered this long, ONE orange reminder card is sent; the original card stays fully submittable and carries the same question id, so the nag answers the original ask. Sub-minute waits render in seconds, longer ones in minutes. Every settle path (phone submit, downstream/router answer, abort, dispose, card-send failure) cancels the watchdog; `askSilent` and a missing operator chat suppress the card. The timer is `unref`'d so a live ask never keeps the process open.
+
+### Tests
+- 762 unit tests pass, 0 fail; clean typecheck, build and real-dsh boot smoke. New coverage: config defaults / explicit values / env overrides / junk-env / range guards / typo guards for both keys, `foreignAskAnswer=on` claim-gate combinations, the timeout reminder card shape (submittable form, same question id, seconds/minutes copy), and the real-bot watchdog across submit / downstream / abort / dispose / `askTimeoutMs:0` / `askSilent` paths.
+
 ## [0.25.0] - 2026-12-13
 
 ### ⚠️ Breaking requirements / 要求变更
