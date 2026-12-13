@@ -2652,7 +2652,13 @@ export class FeishuBot {
         name: 'feishu',
         claim: request => this.shouldClaimAsk(request),
         ask,
-        settled: (request, by) => this.dismissAsk(request, by),
+        settled: (request, by) => {
+          // #26: an ask we could not claim was answered by another surface
+          // (downstream answerer / another phone surface). Drop its entry so
+          // later messages stop claiming their answer was "not delivered".
+          this.foreignAsks.forget(request)
+          this.dismissAsk(request, by)
+        },
       })
       this.cleanupFns.push(dispose)
       return
@@ -2674,9 +2680,16 @@ export class FeishuBot {
       ), { prepend: true }))
       return
     }
-    this.cleanupFns.push(registerWaterfall('user-questions/request', (request, next) => (
-      this.shouldClaimAsk(request) ? ask(request) : next()
-    )))
+    this.cleanupFns.push(registerWaterfall('user-questions/request', async (request, next) => {
+      if (this.shouldClaimAsk(request)) return ask(request)
+      // #26: same downstream-settle cleanup as the race path (non-race mode).
+      const delegated = new Promise<AskUserQuestionAnswer>(resolve => resolve(next()))
+      delegated.then(
+        () => this.foreignAsks.forget(request),
+        () => this.foreignAsks.forget(request),
+      )
+      return delegated
+    }))
   }
 
   /**
@@ -2685,7 +2698,17 @@ export class FeishuBot {
    * the same tick and let the arbiter pick the first settle.
    */
   private raceAsk(request: AskRequestLike, next: () => Promise<AskUserQuestionAnswer>): Promise<AskUserQuestionAnswer> {
-    if (!this.shouldClaimAsk(request)) return next()
+    if (!this.shouldClaimAsk(request)) {
+      // #26: unclaimed → delegated downstream. When that chain settles the ask
+      // is answered (or failed) elsewhere; forget it so no false "undelivered"
+      // receipts follow for the next 6 hours.
+      const delegated = new Promise<AskUserQuestionAnswer>(resolve => resolve(next()))
+      delegated.then(
+        () => this.foreignAsks.forget(request),
+        () => this.foreignAsks.forget(request),
+      )
+      return delegated
+    }
     // next() starts the downstream chain synchronously; a synchronous throw
     // becomes a rejection via the Promise executor (§3.4.3).
     const downstream = new Promise<AskUserQuestionAnswer>(resolve => resolve(next()))
@@ -2768,7 +2791,7 @@ export class FeishuBot {
     // Bound ask skipped by /mute or ask-off is not foreign — it is delegated
     // to the other surfaces by the operator's own choice.
     if (bound !== undefined && bound !== '' && (askingId === undefined || askingId === bound)) return
-    const observed = this.foreignAsks.observe(foreignRequest, this.askSourceLabel(request))
+    const observed = this.foreignAsks.observe(foreignRequest, this.askSourceLabel(request), request)
     if (!observed.isNew) return
     const label = foreignAskLabel(observed.ask)
     this.ctx.logger.warn(

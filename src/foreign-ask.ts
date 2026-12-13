@@ -73,6 +73,8 @@ export class ForeignAskRegistry {
   observe(
     request: ForeignAskRequestLike,
     sourceLabel: string | undefined,
+    /** Object to key the later forget() by — defaults to `request` itself. */
+    identity: object = request,
   ): { ask: ForeignAsk; isNew: boolean } {
     this.prune()
     const asking = request.agent?.session?.id
@@ -83,7 +85,7 @@ export class ForeignAskRegistry {
     const key = signatureOf(sessionId, questionIds)
     const existing = this.asks.get(key)
     if (existing !== undefined) {
-      if (typeof request === 'object' && request !== null) this.byRequest.set(request, key)
+      this.byRequest.set(identity, key)
       return { ask: existing, isNew: false }
     }
     const headers = request.questions.map(question => {
@@ -100,7 +102,7 @@ export class ForeignAskRegistry {
     }
     const asks = this.asks
     asks.set(key, ask)
-    if (typeof request === 'object' && request !== null) this.byRequest.set(request, key)
+    this.byRequest.set(identity, key)
     const signal = (request as { signal?: unknown }).signal
     if (signal !== null && typeof signal === 'object' && typeof (signal as AbortSignal).addEventListener === 'function') {
       // Captured map: the listener always prunes THIS registry even if a later
@@ -128,6 +130,19 @@ export class ForeignAskRegistry {
     this.prune()
     const key = this.byRequest.get(request)
     return key === undefined ? undefined : this.asks.get(key)
+  }
+
+  /**
+   * Forget one request's ask — called when the delegated downstream chain
+   * settles (answered or failed elsewhere). Without this a foreign ask answered
+   * on the desktop would keep producing "answer not delivered" false alarms on
+   * every later phone message until the TTL expired.
+   */
+  forget(request: object): void {
+    const key = this.byRequest.get(request)
+    if (key === undefined) return
+    this.byRequest.delete(request)
+    this.asks.delete(key)
   }
 
   clear(): void {

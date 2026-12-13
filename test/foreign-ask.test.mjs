@@ -64,12 +64,15 @@ test('registry: TTL pruning drops stale asks on read', () => {
   assert.equal(registry.observe(askRequest('session-X'), undefined).isNew, true)
 })
 
-test('registry: ofRequest resolves only entries bound to that request object', () => {
+test('registry: ofRequest resolves only entries bound to that request object; forget removes it', () => {
   const registry = new ForeignAskRegistry(() => 1000)
   const request = askRequest('session-X')
   registry.observe(request, undefined)
   assert.ok(registry.ofRequest(request))
   assert.equal(registry.ofRequest(askRequest('session-X')), undefined)
+  registry.forget(request)
+  assert.equal(registry.list().length, 0)
+  assert.equal(registry.ofRequest(request), undefined)
 })
 
 // --------------------------------------------------------------- card shapes --
@@ -92,17 +95,19 @@ test('notice and undelivered cards are non-interactive schema-2 cards naming the
   const undeliveredText = JSON.stringify(undelivered)
   assert.match(undeliveredText, /回答未投递/)
   assert.match(undeliveredText, /当前会话/)
+  const imageText = JSON.stringify(buildAnswerUndeliveredCard([ask], 'image'))
+  assert.match(imageText, /图片已注入当前会话/)
 })
 
 // ------------------------------------------------------------------ bot path --
 
-function fakeEvents(warns) {
+function fakeEvents(warns, attachments) {
   return {
     ctx: {
       logger: { info() {}, warn(...args) { warns.push(args) }, error() {} },
       get: key => key === 'sessions' ? {
         get: () => ({ header: { cwd: '/tmp/repo' } }),
-      } : undefined,
+      } : key === 'attachments' ? attachments : undefined,
       on() { return () => true },
     },
   }
@@ -123,8 +128,8 @@ function recordGateway() {
   }
 }
 
-function makeBot({ state = {}, bindId = 's1', lark, warns = [] } = {}) {
-  const events = fakeEvents(warns)
+function makeBot({ state = {}, bindId = 's1', lark, warns = [], attachments } = {}) {
+  const events = fakeEvents(warns, attachments)
   const storeState = { lastChatId: 'oc_chat', askSilent: false, mutedSessions: [], boundSessionId: bindId, ...state }
   const bot = new FeishuBot({
     ctx: events.ctx,
@@ -146,35 +151,53 @@ function makeBot({ state = {}, bindId = 's1', lark, warns = [] } = {}) {
 test('bot: a foreign ask sends exactly one notice card + warn; host replay is deduplicated', async () => {
   const { rec, gateway } = recordGateway()
   const warns = []
-  const { bot } = makeBot({ lark: gateway, warns })
-  bot.registerAskSurface()
-  const listener = bot.ctx.on ? null : null // (registration uses the fake ctx's on(); grab via a real hook below)
-  // The fake ctx on() does not retain listeners; use the router-claim path via
-  // the public router registration instead: askRouterTakeover=true uses the
-  // waterfall, so re-register with a hook-collecting ctx.
   const hooks = []
+  // makeBot's ctx.on() does not retain listeners; drive a bot whose ctx does.
   const ctx = {
-    logger: bot.ctx.logger,
-    get: bot.ctx.get,
+    logger: { info() {}, warn(...args) { warns.push(args) }, error() {} },
+    get: key => key === 'sessions' ? { get: () => ({ header: { cwd: '/tmp/repo' } }) } : undefined,
     on(event, fn) { hooks.push({ event, fn }); return () => true },
   }
-  const withHooks = makeBot({ lark: gateway, warns })
-  withHooks.bot.ctx.on = ctx.on
-  withHooks.bot.registerAskSurface()
+  const bot = new FeishuBot({
+    ctx,
+    config: { statusIntervalMs: 60000, bodySegmentChars: 3500, askRace: true, askRouterTakeover: true },
+    lark: gateway,
+    binder: { getSessionId: () => 's1', isReadOnlyView: () => false, getAgent: () => undefined, dispose: async () => {} },
+    store: { ready: async () => {}, get: () => ({ lastChatId: 'oc_chat', askSilent: false, mutedSessions: [], boundSessionId: 's1' }), async update() {} },
+    allowlist: new Set(['ou_op']),
+    now: () => 1000,
+  })
+  bot.registerAskSurface()
   assert.equal(hooks.length, 1)
   const request = askRequest('foreign-9999')
-  const downstream = () => Promise.resolve({ answers: [{ id: 'q1', selected: ['gui'] }] })
-  await hooks[0].fn(request, downstream)
+  // Keep the FIRST dispatch's downstream pending too — a resolved downstream
+  // forgets the entry immediately (R2), making the replay look like a new ask.
+  void hooks[0].fn(request, () => new Promise(() => {}))
   await tick()
   assert.equal(rec.cards.length, 1, 'exactly one notice card')
   assert.match(JSON.stringify(rec.cards[0]), /foreign-·repo/)
   assert.match(JSON.stringify(rec.cards[0]), /方案/)
   assert.equal(warns.filter(entry => String(entry[0]).includes('unbound session')).length >= 1, true)
 
-  // Host replay: same session + same question ids → no second card.
-  await hooks[0].fn(askRequest('foreign-9999'), downstream)
+  // Host replay BEFORE downstream settles: same session + question ids → no
+  // second card. Keep the downstream pending so the entry is still live.
+  let settleDownstream
+  const pendingReplay = hooks[0].fn(askRequest('foreign-9999'), () => new Promise(resolve => { settleDownstream = resolve }))
   await tick()
   assert.equal(rec.cards.length, 1)
+
+  // A downstream settle (answered on the desktop) forgets the entry: later
+  // prompts must not get false "undelivered" receipts.
+  settleDownstream({ answers: [{ id: 'q1', selected: ['gui'] }] })
+  await pendingReplay
+  await tick()
+  assert.equal(bot.foreignAsks.list().length, 0, 'downstream settle clears the foreign ask')
+
+  bot.binder.getAgent = () => ({ session: { id: 's1' }, followup() {}, steer() {} })
+  const before = rec.cards.length
+  await bot.handlePrompt({ messageId: 'om_msg', chatId: 'oc_chat' }, '这是回答')
+  await tick()
+  assert.equal(rec.cards.length, before, 'no undelivered receipt after the ask was answered elsewhere')
 })
 
 test('bot: askSilent, muted session and missing chat suppress the notice card', async () => {
@@ -208,7 +231,9 @@ test('bot: text to a bound session still delivers + an explicit undelivered card
     followup() {},
     steer() { steered.push(arguments) },
   })
-  await hooks[0](askRequest('foreign-9999'), () => Promise.resolve({ answers: [] }))
+  // Keep downstream pending: a settled ask is forgotten (R2) and would not
+  // produce a receipt — we are specifically testing the still-pending case.
+  void hooks[0](askRequest('foreign-9999'), () => new Promise(() => {}))
   await tick()
   const before = rec.cards.length
   // Drive the inbound path through the public ask-card action entry is not
@@ -232,13 +257,44 @@ test('bot: unbound text points at the pending foreign ask instead of a generic h
   storeState.boundSessionId = 'stale-binding'
   bot.ctx.on = (event, fn) => { hooks.push(fn); return () => true }
   bot.registerAskSurface()
-  await hooks[0](askRequest('foreign-9999'), () => Promise.resolve({ answers: [] }))
+  // Pending downstream so the ask stays live (R2 forgets settled asks).
+  void hooks[0](askRequest('foreign-9999'), () => new Promise(() => {}))
   await tick()
   await bot.handlePrompt({ messageId: 'om_msg', chatId: 'oc_chat' }, '这是回答')
   await tick()
   const reply = JSON.stringify(rec.cards.at(-2))
   assert.match(reply, /尚未绑定会话，这条消息没有投递/)
   assert.match(reply, /foreign-·repo/)
+})
+
+test('bot: an image while a foreign ask is pending is injected + gets an image undelivered receipt', async () => {
+  const { rec, gateway } = recordGateway()
+  const injected = []
+  gateway.downloadImage = async () => new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  const attachments = {
+    async saveImage(input) { injected.push(input); return { ref: 'img-1' } },
+  }
+  const hooks = []
+  const { bot } = makeBot({ lark: gateway, attachments })
+  bot.ctx.on = (event, fn) => { hooks.push(fn); return () => true }
+  bot.registerAskSurface()
+  bot.binder.getAgent = () => ({
+    session: { id: 's1' },
+    followup() {},
+    steer() {},
+  })
+  // The listener's returned promise settles when the downstream answers, but
+  // the registry entry survives until then — fire-and-forget keeps it live.
+  void hooks[0](askRequest('foreign-9999'), () => new Promise(() => {}))
+  await tick()
+  const before = rec.cards.length
+  await bot.handleImage({ messageId: 'om_img', chatId: 'oc_chat', imageKey: 'img_key' })
+  await tick()
+  assert.equal(injected.length, 1, 'image committed through the real attachment seam')
+  assert.equal(rec.cards.length, before + 1, 'one image undelivered receipt')
+  const text = JSON.stringify(rec.cards.at(-1))
+  assert.match(text, /图片已注入当前会话/)
+  assert.match(text, /foreign-·repo/)
 })
 
 test('bot: stale ask-card submit returns an explicit receipt, never silent', async () => {
