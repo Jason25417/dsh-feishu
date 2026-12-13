@@ -260,11 +260,38 @@ test('bot: unbound text points at the pending foreign ask instead of a generic h
   // Pending downstream so the ask stays live (R2 forgets settled asks).
   void hooks[0](askRequest('foreign-9999'), () => new Promise(() => {}))
   await tick()
+  const before = rec.cards.length // the one-time foreign-ask notice card
   await bot.handlePrompt({ messageId: 'om_msg', chatId: 'oc_chat' }, '这是回答')
   await tick()
-  const reply = JSON.stringify(rec.cards.at(-2))
+  // R6: the unbound/refused path adds ONLY the naming reply — no second
+  // "answer not delivered" card that falsely claims the message was delivered.
+  assert.equal(rec.cards.length, before + 1, 'refused path adds one card only')
+  const reply = JSON.stringify(rec.cards.at(-1))
   assert.match(reply, /尚未绑定会话，这条消息没有投递/)
   assert.match(reply, /foreign-·repo/)
+  assert.doesNotMatch(reply, /已投递到当前会话/, 'no false delivered claim')
+})
+
+test('bot: read-only queue path names the queue but sends no undelivered card', async () => {
+  const { rec, gateway } = recordGateway()
+  const hooks = []
+  const queued = []
+  const { bot } = makeBot({ lark: gateway })
+  bot.binder.isReadOnlyView = () => true
+  bot.binder.queueRemoteFollowup = text => queued.push(text)
+  bot.binder.outboxSize = () => queued.length
+  bot.ctx.on = (event, fn) => { hooks.push(fn); return () => true }
+  bot.registerAskSurface()
+  void hooks[0](askRequest('foreign-9999'), () => new Promise(() => {}))
+  await tick()
+  const before = rec.cards.length
+  await bot.handlePrompt({ messageId: 'om_msg', chatId: 'oc_chat' }, '这是回答')
+  await tick()
+  assert.deepEqual(queued, ['这是回答'], 'message was queued, not delivered')
+  assert.equal(rec.cards.length, before + 1, 'only the queue reply card')
+  const reply = JSON.stringify(rec.cards.at(-1))
+  assert.match(reply, /已排队/)
+  assert.doesNotMatch(reply, /已投递到当前会话/, 'no false delivered claim on the queue path')
 })
 
 test('bot: an image while a foreign ask is pending is injected + gets an image undelivered receipt', async () => {

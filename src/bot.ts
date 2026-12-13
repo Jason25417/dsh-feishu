@@ -1704,6 +1704,11 @@ export class FeishuBot {
    * Issue #26 receipt: when a foreign ask is still pending, tell the operator
    * explicitly that the message they just sent did NOT answer it. Never throws
    * and never blocks the normal delivery path (the main reply already ran).
+   *
+   * CALL ONLY AFTER A SUCCESSFUL DELIVERY (steered/opened prompt, injected
+   * image). On queued/read-only/refused paths the text reply already says the
+   * message was not delivered and names the pending ask — a second card here
+   * would both contradict that reply and duplicate it (R6).
    */
   private async notifyUndelivered(reason: 'prompt' | 'image'): Promise<void> {
     try {
@@ -1732,7 +1737,8 @@ export class FeishuBot {
         `已排队（第 ${this.binder.outboxSize()} 条）：该会话正由另一进程驱动，`
         + '对面释放后自动接管并发出；/resume 或 /new 可切换。',
       )
-      await this.notifyUndelivered('prompt')
+      // R6: nothing was delivered here — it is QUEUED. The reply above already
+      // says so; an "answer not delivered" card would contradict it.
       return
     }
     const outcome = await this.injectPrompt(text)
@@ -1747,7 +1753,9 @@ export class FeishuBot {
           ? `尚未绑定会话，这条消息没有投递。${names.join('、')} 的提问仍在等待回答，请在电脑端对应会话里回答。`
           : '尚未绑定会话。发 /resume 查看并进入一个会话；/help 查看命令。',
       )
-      await this.notifyUndelivered('prompt')
+      // R6: the reply above already names the still-waiting ask AND says the
+      // message was not delivered. No second card — it used to claim the
+      // opposite ("已投递") and duplicate the notice.
       return
     }
     if (outcome === 'opened') {
@@ -1817,7 +1825,8 @@ export class FeishuBot {
           ? `尚未绑定会话，这张图片没有投递。${names.join('、')} 的提问仍在等待回答，请在电脑端对应会话里回答。`
           : '尚未绑定会话。发 /resume 进入一个会话后再发图。',
       )
-      await this.notifyUndelivered('image')
+      // R6: image was NOT injected — the reply above says so and names the
+      // pending ask; a "图片已注入" card here would be false.
       return
     }
     if (outcome === 'opened') {
