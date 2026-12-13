@@ -1,6 +1,6 @@
 ---
 name: dsh-feishu-config
-description: "dsh 飞书机器人插件配置指南：飞书/Lark 接入、机器人申请、手机端控制 dsh、卡片交互、后台推送。首次配置用桌面 TUI /feishu-onboard 扫码建应用并写入凭据与 operators；日常用左侧导航栏「飞书机器人」独立页（desktop/web，与 Plugins 同级；右上角查版本或升级，显示长连接状态）。手动见 cordis.patch.yml config 段 18 键（mode/domain/operators/appId/appSecret/凭据 refs/statusIntervalMs/bodySegmentChars/resumeListStyle/btwContextMessages/backgroundPush/roundButtons/toolDetail/askRace/askRouterTakeover/navbarEntry/stateScope）、DSH_FEISHU_* 环境变量、operators 空=配对模式、dsh-feishu-state.json 为运行态配置。触发词：飞书、feishu、lark、机器人。"
+description: "dsh 飞书机器人插件配置指南：飞书/Lark 接入、机器人申请、手机端控制 dsh、卡片交互、后台推送。首次配置用桌面 TUI /feishu-onboard 扫码建应用并写入凭据与 operators；日常用左侧导航栏「飞书机器人」独立页（desktop/web，与 Plugins 同级；右上角查版本或升级，显示长连接状态）。手动见 cordis.patch.yml config 段 20 键（含 mode/operators/凭据 refs/askRace/askRouterTakeover/foreignAskAnswer/askTimeoutMs/navbarEntry/stateScope 等）、DSH_FEISHU_* 环境变量、operators 空=配对模式、dsh-feishu-state.json 为运行态配置。触发词：飞书、feishu、lark、机器人。"
 ---
 
 # dsh-feishu 使用指南（飞书 / Lark 手机端驾驶 dsh）
@@ -144,6 +144,10 @@ dsh 主目录的 `dsh-feishu-state.json`。
 | `resumeListStyle` | `"auto"` | `/resume` 列表渲染：`auto`（表格卡，失败回退 markdown 列表）/ `table` / `list` |
 | `btwContextMessages` | `6` | `/btw` 侧问携带的最近对话条数，[0, 50]；0 = 不带快照 |
 | `backgroundPush` | `"off"` | 手机未绑定会话的完成推送（发到最后活跃聊天）：`off` / `cron`（带 cron 投递或子代理结算的回合）/ `all`（所有回合） |
+| `askRace` | `true` | 手机与桌面端对同一提问抢答（`prepend` 注册 + 先答胜）；`false` 恢复旧行为 |
+| `askRouterTakeover` | `false` | 宿主 ask-router 未打补丁时由本插件独立抢答，避免叠出第二张卡 |
+| `foreignAskAnswer` | `"off"` | `on` 时手机也能回答未绑定会话的提问（卡片标注「未绑定 ·」，答案经 waterfall 回传）；默认 `off` 仅提示无法代答 |
+| `askTimeoutMs` | `0` | 提问等待多少毫秒后补发**一次**提醒（原卡仍可作答）；0 = 关闭；范围 [0, 3600000] |
 | `navbarEntry` | `"auto"` | round 卡的 nav 入口显隐：`auto` 按运行时配置状态决定显示/隐藏 / `show` 总是显示 / `hide` 总是隐藏 |
 | `stateScope` | `"shared"` | 状态文件作用域：`shared` 用单一 `~/.dsh/dsh-feishu-state.json` / `isolated` 每个 dsh profile 一份；启动时决定，非 volatile |
 
@@ -155,6 +159,8 @@ dsh 主目录的 `dsh-feishu-state.json`。
 | `DSH_FEISHU_APP_ID` | App ID（patch 未给明文 `appId` 时生效；优先级高于凭据文件） |
 | `DSH_FEISHU_APP_SECRET` | App Secret（patch 未给明文 `appSecret` 时生效；优先级高于凭据文件） |
 | `DSH_FEISHU_BACKGROUND_PUSH` | `cron` / `all`，其它值视为 `off`；patch config 显式配置优先于 env |
+| `DSH_FEISHU_FOREIGN_ASK_ANSWER` | `on` 开启手机代答未绑定会话；其它值视为 `off`；patch config 优先 |
+| `DSH_FEISHU_ASK_TIMEOUT_MS` | 提问超时提醒毫秒数（非法值忽略，取默认 0）；patch config 优先 |
 
 注意：代码注释里出现过 `DSH_FEISHU_BTW_CONTEXT_MESSAGES`，但当前版本运行时**不读取**
 它——`/btw` 快照大小只认 config 键 `btwContextMessages`。

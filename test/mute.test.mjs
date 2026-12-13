@@ -197,6 +197,27 @@ test('pure shouldClaimAsk: silent → false; restored → true; muted → false;
   assert.equal(shouldClaimAsk({ ...base, requestSessionId: undefined, askSilent: true }), false)
 })
 
+test('issue #26 ② foreignAskAnswer=on claims a foreign session; off/absent still delegate', () => {
+  const base = {
+    askSilent: false,
+    mutedSessions: [],
+    boundSessionId: 's1',
+    requestSessionId: 'foreign-9999',
+  }
+  assert.equal(shouldClaimAsk(base), false, 'default (off) never claims a foreign ask')
+  assert.equal(shouldClaimAsk({ ...base, foreignAskAnswer: 'off' }), false)
+  assert.equal(shouldClaimAsk({ ...base, foreignAskAnswer: 'on' }), true, 'on claims the foreign ask')
+  // Every other veto still holds with foreignAskAnswer on.
+  assert.equal(shouldClaimAsk({ ...base, foreignAskAnswer: 'on', askSilent: true }), false)
+  assert.equal(shouldClaimAsk({ ...base, foreignAskAnswer: 'on', mutedSessions: ['foreign-9999'] }), false)
+  // A malformed empty request id is never claimed even with the switch on.
+  assert.equal(shouldClaimAsk({ ...base, requestSessionId: '', foreignAskAnswer: 'on' }), false)
+  // An unbound bot claims nothing regardless of the switch.
+  assert.equal(shouldClaimAsk({ ...base, boundSessionId: undefined, foreignAskAnswer: 'on' }), false)
+  // A bound request stays claimed in both modes.
+  assert.equal(shouldClaimAsk({ ...base, requestSessionId: 's1', foreignAskAnswer: 'on' }), true)
+})
+
 test('pure shouldClaimAsk: null never mints the phantom id "null"; "" stays foreign; a "" bound id is unbound', () => {
   const base = { askSilent: false, mutedSessions: [], boundSessionId: 's1', requestSessionId: 's1' }
   // A null request id is an ABSENT id → the bound session itself (claimed),

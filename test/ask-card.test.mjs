@@ -6,6 +6,7 @@ import {
   buildAskCard,
   buildAskDismissedCard,
   buildAskMutedNotice,
+  buildAskTimeoutReminderCard,
   parseAskAction,
   parseAskFormValue,
   parseAskMuteAction,
@@ -153,6 +154,31 @@ test('parseAskAction and parseAskMuteAction stay mutually exclusive', () => {
   const submitPayload = { action: { value: { action: ASK_SUBMIT_ACTION, question_id: 'id-9' }, form_value: {} } }
   assert.equal(parseAskAction(mutePayload), undefined)
   assert.equal(parseAskMuteAction(submitPayload), undefined)
+})
+
+test('issue #26 ③ buildAskTimeoutReminderCard: orange nag with a live, submittable form', () => {
+  const card = buildAskTimeoutReminderCard(questions(), 'id-55', 30, '未绑定 · a1b2c3d4·repo')
+  assert.equal(card.schema, '2.0')
+  assert.equal(card.header.template, 'orange')
+  assert.match(card.header.title.content, /仍未回答/)
+  // Sub-minute waits render in seconds; the label names the asking session.
+  const text = JSON.stringify(card)
+  assert.match(text, /30 秒/)
+  assert.match(text, /未绑定 · a1b2c3d4·repo/)
+  // The form is intact and carries the SAME question id — submitting the nag
+  // answers the original ask, not a phantom one.
+  const form = card.body.elements.find(e => e.tag === 'form')
+  assert.ok(form, 'reminder carries a form')
+  const submit = form.elements.at(-1)
+  assert.equal(submit.form_action_type, 'submit')
+  assert.deepEqual(submit.value, { action: ASK_SUBMIT_ACTION, question_id: 'id-55' })
+  assert.equal(card.body.elements.filter(e => e.tag === 'button').length, 0, 'no side buttons on the nag')
+})
+
+test('issue #26 ③ buildAskTimeoutReminderCard: minute-scale waits render in minutes', () => {
+  const card = buildAskTimeoutReminderCard(questions(), 'id-56', 300)
+  assert.match(JSON.stringify(card), /5 分钟/)
+  assert.doesNotMatch(JSON.stringify(card), /300 秒/)
 })
 
 test('buildAskMutedNotice: grey terminal header, notice line, form intact and submittable', () => {

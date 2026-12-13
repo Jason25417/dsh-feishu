@@ -1,7 +1,7 @@
 /**
  * config-live tests: the volatile settings flow (dsh 0.1.7 projection).
  *
- * 1. Exactly the ten hot keys are `.volatile()` on the Config schema — the
+ * 1. Exactly the twelve hot keys are `.volatile()` on the Config schema — the
  *    keys the settings page may write live. Identity/credentials keys are
  *    NOT volatile (dsh-settings refuses non-volatile paths, so they would
  *    be dead controls).
@@ -26,6 +26,7 @@ import {
 const HOT_KEYS = [
   'statusIntervalMs', 'bodySegmentChars', 'resumeListStyle', 'btwContextMessages',
   'backgroundPush', 'roundButtons', 'toolDetail', 'askRace', 'askRouterTakeover',
+  'foreignAskAnswer', 'askTimeoutMs',
   'navbarEntry',
 ]
 const READ_ONLY_KEYS = ['mode', 'domain', 'operators', 'appId', 'appSecret', 'appIdRef', 'appSecretRef']
@@ -42,7 +43,7 @@ function volatileKeys(schema) {
   return out
 }
 
-test('config: exactly the ten hot keys are volatile; identity and credential keys are not', () => {
+test('config: exactly the twelve hot keys are volatile; identity and credential keys are not', () => {
   const volatile = volatileKeys(Config)
   for (const key of HOT_KEYS) {
     assert.equal(volatile.has(key), true, `${key} must be volatile`)

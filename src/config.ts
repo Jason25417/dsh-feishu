@@ -104,6 +104,22 @@ export interface Config {
    */
   askRouterTakeover?: boolean
   /**
+   * Let the phone answer asks from sessions it is NOT bound to (default
+   * `off`). `on` makes the claim gate accept a foreign session and deliver a
+   * normal interactive ask card (labelled 「未绑定 · …」); the submitted answer
+   * is returned through the waterfall, so the asking session is answered
+   * without any host change. `off` keeps the 0.25.0 receipt-only behaviour.
+   * Env override: DSH_FEISHU_FOREIGN_ASK_ANSWER.
+   */
+  foreignAskAnswer?: 'off' | 'on'
+  /**
+   * Remind once when a delivered ask card has gone unanswered this long, in
+   * ms (default `0` = disabled; clamped to [0, 3600000]). A single reminder
+   * card is sent at the deadline; the card stays submittable. Env override:
+   * DSH_FEISHU_ASK_TIMEOUT_MS.
+   */
+  askTimeoutMs?: number
+  /**
    * Nav-entry visibility on the round card (default `show`): `auto` shows or
    * hides the entry by the runtime configured state; `show` always shows it,
    * `hide` always hides it.
@@ -151,6 +167,8 @@ export const Config = z.object({
   toolDetail: z.union([z.const('off'), z.const('brief'), z.const('full')]).default('off').volatile(),
   askRace: z.boolean().default(true).volatile(),
   askRouterTakeover: z.boolean().default(false).volatile(),
+  foreignAskAnswer: z.union([z.const('off'), z.const('on')]).default('off').volatile(),
+  askTimeoutMs: z.number().min(0).max(3600000).step(1).default(0).volatile(),
   navbarEntry: z.union([z.const('auto'), z.const('show'), z.const('hide')]).default('show').volatile(),
   stateScope: z.union([z.const('shared'), z.const('isolated')]).default('shared'),
 }) as unknown as z<Config>
@@ -218,6 +236,7 @@ export function liveConfig(config: Config): LiveConfig {
     'baseUrl',
     'statusIntervalMs', 'bodySegmentChars', 'resumeListStyle', 'btwContextMessages',
     'backgroundPush', 'roundButtons', 'toolDetail', 'askRace', 'askRouterTakeover',
+    'foreignAskAnswer', 'askTimeoutMs',
     'navbarEntry', 'stateScope',
   ] as const
   const view = {} as ResolvedConfig
@@ -250,6 +269,8 @@ export interface ResolvedConfig {
   readonly toolDetail: 'off' | 'brief' | 'full'
   readonly askRace: boolean
   readonly askRouterTakeover: boolean
+  readonly foreignAskAnswer: 'off' | 'on'
+  readonly askTimeoutMs: number
   readonly navbarEntry: 'auto' | 'show' | 'hide'
   readonly stateScope: 'shared' | 'isolated'
 }
@@ -259,17 +280,19 @@ const CONFIG_KEYS: ReadonlySet<string> = new Set([
   'baseUrl',
   'statusIntervalMs', 'bodySegmentChars', 'resumeListStyle', 'btwContextMessages',
   'backgroundPush', 'roundButtons', 'toolDetail', 'askRace', 'askRouterTakeover',
+  'foreignAskAnswer', 'askTimeoutMs',
   'navbarEntry', 'stateScope',
 ])
 
 /**
  * Keys the settings page writes live through the host's volatile config
- * projection — exactly the ten `.volatile()` slots of {@link Config}. They
+ * projection — exactly the twelve `.volatile()` slots of {@link Config}. They
  * are deliberately NOT writable through the panel's `config/write` route.
  */
 export const VOLATILE_KEYS: readonly string[] = [
   'statusIntervalMs', 'bodySegmentChars', 'resumeListStyle', 'btwContextMessages',
   'backgroundPush', 'roundButtons', 'toolDetail', 'askRace', 'askRouterTakeover',
+  'foreignAskAnswer', 'askTimeoutMs',
   'navbarEntry',
 ]
 
@@ -386,6 +409,22 @@ export function resolveConfig(config: Config | undefined, env: NodeJS.ProcessEnv
   const toolDetail = toolDetailValue ?? 'off'
   const askRace = config?.askRace ?? envBoolean(env, 'DSH_FEISHU_ASK_RACE') ?? true
   const askRouterTakeover = config?.askRouterTakeover ?? envBoolean(env, 'DSH_FEISHU_ASK_ROUTER_TAKEOVER') ?? false
+  const envForeignAnswer = envBoolean(env, 'DSH_FEISHU_FOREIGN_ASK_ANSWER')
+  const foreignAskAnswer = config?.foreignAskAnswer ?? (envForeignAnswer === true ? 'on' : 'off')
+  if (foreignAskAnswer !== 'off' && foreignAskAnswer !== 'on') {
+    throw new Error('dsh-feishu: foreignAskAnswer must be one of "off", "on"')
+  }
+  const envTimeoutRaw = envString(env, 'DSH_FEISHU_ASK_TIMEOUT_MS')
+  const parsedEnvTimeout = envTimeoutRaw === undefined ? undefined : Number(envTimeoutRaw)
+  // Junk env (NaN) is ignored like envBoolean's junk=unset; a bad CONFIG value
+  // still throws below so a typo'd patch config is never silently accepted.
+  const envTimeoutMs = parsedEnvTimeout !== undefined && Number.isFinite(parsedEnvTimeout)
+    ? parsedEnvTimeout
+    : undefined
+  const askTimeoutMs = config?.askTimeoutMs ?? envTimeoutMs ?? 0
+  if (!Number.isSafeInteger(askTimeoutMs) || askTimeoutMs < 0 || askTimeoutMs > 3600000) {
+    throw new Error('dsh-feishu: askTimeoutMs must be an integer in [0, 3600000]')
+  }
   const navbarEntry = config?.navbarEntry ?? 'show'
   if (navbarEntry !== 'auto' && navbarEntry !== 'show' && navbarEntry !== 'hide') {
     throw new Error('dsh-feishu: navbarEntry must be one of "auto", "show", "hide"')
@@ -441,6 +480,8 @@ export function resolveConfig(config: Config | undefined, env: NodeJS.ProcessEnv
     toolDetail,
     askRace,
     askRouterTakeover,
+    foreignAskAnswer,
+    askTimeoutMs,
     navbarEntry,
     stateScope,
   })

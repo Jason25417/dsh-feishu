@@ -56,12 +56,13 @@ void (function feishuPanel() {
   if (loader === undefined) return
 
   /**
-   * The ten volatile keys: written through the host settings form
+   * The twelve volatile keys: written through the host settings form
    * (`props.formSource`), hot-applied, no restart.
    */
   const VOLATILE_KEYS = [
     'statusIntervalMs', 'bodySegmentChars', 'resumeListStyle', 'btwContextMessages',
     'backgroundPush', 'roundButtons', 'toolDetail', 'askRace', 'askRouterTakeover',
+    'foreignAskAnswer', 'askTimeoutMs',
     'navbarEntry',
   ]
   /** The six identity keys: written through `feishu/config/write` (bot reconnects). */
@@ -198,6 +199,8 @@ void (function feishuPanel() {
     toolDetail: '工具参数摘要',
     askRace: '抢答竞速（与桌面端）',
     askRouterTakeover: '接管未补丁 ask-router',
+    foreignAskAnswer: '代答未绑定会话',
+    askTimeoutMs: '提问超时提醒（毫秒）',
     navbarEntry: '导航栏配置入口',
     // ── explanations: one per config key ───────────────────────────────
     explain_mode: '关闭后插件完全不启动；开启后按下方凭据与管理员名单接入。',
@@ -217,6 +220,8 @@ void (function feishuPanel() {
     explain_toolDetail: '圆卡活动区是否展示工具调用参数摘要：关闭、一行摘要、或完整多行。',
     explain_askRace: '开启后手机端与桌面端同时抢答同一次提问；关闭则保持旧的手机端独占行为。',
     explain_askRouterTakeover: '宿主 ask-router 未打补丁时由本插件独立抢答，避免叠出第二张卡。',
+    explain_foreignAskAnswer: '开启后手机也能回答其他会话的提问（卡片标注「未绑定 ·」）；默认关闭，仅提示无法代答。',
+    explain_askTimeoutMs: '提问超过这个毫秒数仍未回答时补发一次提醒；0 表示关闭。原卡片始终可作答。',
     explain_navbarEntry: '左侧导航栏是否显示本页入口：自动与显示都显示，只有隐藏才移除。',
     // ── localized option labels ────────────────────────────────────────
     opt_auto: '自动',
@@ -363,6 +368,8 @@ void (function feishuPanel() {
     toolDetail: 'Tool-argument digest',
     askRace: 'Ask race (against the desktop)',
     askRouterTakeover: 'Take over unpatched ask-router',
+    foreignAskAnswer: 'Answer unbound-session asks',
+    askTimeoutMs: 'Ask timeout reminder (ms)',
     navbarEntry: 'Navbar config entry',
     // ── explanations: one per config key ───────────────────────────────
     explain_mode: 'Off disables the plugin entirely; on connects with the credentials and operators below.',
@@ -382,6 +389,8 @@ void (function feishuPanel() {
     explain_toolDetail: 'Whether the round card activity section shows tool arguments: off, a one-line digest, or full.',
     explain_askRace: 'On lets the phone and the desktop race for the same ask; off keeps the legacy phone-only behaviour.',
     explain_askRouterTakeover: 'Lets this plugin race on its own waterfall when the host ask-router is unpatched, so no second card stacks.',
+    explain_foreignAskAnswer: 'On lets the phone also answer asks from other sessions (card labelled 未绑定 ·); off (default) only notifies that it cannot answer.',
+    explain_askTimeoutMs: 'Send one reminder card after an ask has waited this many ms; 0 disables. The original card stays answerable.',
     explain_navbarEntry: 'Whether the sidebar shows this page: auto and show both show it, only hide removes it.',
     // ── localized option labels ────────────────────────────────────────
     opt_auto: 'Auto',
@@ -757,6 +766,8 @@ void (function feishuPanel() {
           { key: 'toolDetail', kind: 'select', options: ['off', 'brief', 'full'] },
           { key: 'askRace', kind: 'switch' },
           { key: 'askRouterTakeover', kind: 'switch' },
+          { key: 'foreignAskAnswer', kind: 'switch' },
+          { key: 'askTimeoutMs', kind: 'number', min: 0, max: 3600000 },
         ]
         const identityRows = [
           { key: 'mode', kind: 'switch' },

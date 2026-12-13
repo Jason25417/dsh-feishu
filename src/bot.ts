@@ -39,6 +39,7 @@ import {
   buildAskCard,
   buildAskDismissedCard,
   buildAskMutedNotice,
+  buildAskTimeoutReminderCard,
   parseAskAction,
   parseAskFormValue,
   parseAskMuteAction,
@@ -226,6 +227,10 @@ interface PendingAsk {
   cardClosed?: boolean
   /** Terminal card cached when settled before the send landed (see closeAskCard). */
   terminalCard?: ReturnType<typeof buildAskCard>
+  /** Issue #26 ③: one-shot timeout watchdog handle (cleared on every settle path). */
+  timeoutTimer?: ReturnType<typeof setTimeout>
+  /** Issue #26 ③: the reminder was already sent — never nag twice. */
+  reminded?: boolean
 }
 
 /** The operator open_id a card.action payload carries, when well-formed. */
@@ -247,6 +252,8 @@ export interface AskClaimInput {
    * upstream); an ABSENT id means the bound session itself.
    */
   readonly requestSessionId: unknown
+  /** `foreignAskAnswer` config: `on` lets the phone claim a foreign session. */
+  readonly foreignAskAnswer?: 'off' | 'on'
 }
 
 /**
@@ -268,7 +275,15 @@ export function shouldClaimAsk(input: AskClaimInput): boolean {
   // present foreign id is not ours. null must never stringify into the
   // phantom id 'null'; '' stays a present-but-empty foreign id (the
   // historical claimsAskSession verdict, kept byte-for-byte).
-  if (asking !== undefined && asking !== null && String(asking) !== bound) return false
+  // A present-but-EMPTY request id is malformed — never claim it (keeps the
+  // historical degenerate-path contract: no card, no label minted).
+  if (asking === '') return false
+  const foreign = asking !== undefined && asking !== null && String(asking) !== bound
+  // Issue #26 ②: with foreignAskAnswer on, the phone also answers asks from
+  // sessions it is not bound to (the card is labelled 未绑定 · …). The answer
+  // is returned through the waterfall to the asking session. Everything else
+  // (empty bound id, global silence, mute) still vetoes, in this order.
+  if (foreign && input.foreignAskAnswer !== 'on') return false
   if (input.askSilent === true) return false
   // The mute id resolves like askSessionId: absent or null → the bound id
   // ('' already returned false above — it never reaches this line).
@@ -619,6 +634,7 @@ export class FeishuBot {
     // the race promise is allowed to settle later from downstream.
     for (const [questionId, entry] of [...this.pendingAsks]) {
       this.pendingAsks.delete(questionId)
+      this.clearAskTimeout(entry)
       this.closeAskCard(entry, buildAskDismissedCard(entry.questions, 'cancelled', ''))
       entry.reject(new UserQuestionError('dsh-feishu is unloading — the ask was discarded', 'ASK_ABORTED'))
     }
@@ -2767,6 +2783,7 @@ export class FeishuBot {
       mutedSessions: state.mutedSessions,
       boundSessionId: this.binder.getSessionId(),
       requestSessionId: request.agent?.session?.id,
+      foreignAskAnswer: this.config.foreignAskAnswer,
     })
     if (!claimed) this.observeForeignAsk(request)
     return claimed
@@ -2886,6 +2903,14 @@ export class FeishuBot {
    * until answered or aborted — no TTL: expiring would fail the agent's
    * tool call just because the phone sat in a pocket.
    */
+  /** Issue #26 ③: cancel an ask's watchdog on any settle path. */
+  private clearAskTimeout(entry: PendingAsk): void {
+    if (entry.timeoutTimer !== undefined) {
+      clearTimeout(entry.timeoutTimer)
+      entry.timeoutTimer = undefined
+    }
+  }
+
   private askViaCard(
     request: AskRequestLike,
     onEntry?: (entry: PendingAsk) => void,
@@ -2912,12 +2937,34 @@ export class FeishuBot {
         sourceLabel,
       }
       this.pendingAsks.set(questionId, entry)
+      // Issue #26 ③: one-shot watchdog. Fires only while the ask is still
+      // pending and unreminded; every settle path clears it. unref so a live
+      // ask never keeps the process open on its own.
+      const timeoutMs = this.config.askTimeoutMs ?? 0
+      if (timeoutMs > 0) {
+        const waitSeconds = Math.max(1, Math.round(timeoutMs / 1000))
+        entry.timeoutTimer = setTimeout(() => {
+          entry.timeoutTimer = undefined
+          if (!this.pendingAsks.has(questionId) || entry.reminded === true) return
+          entry.reminded = true
+          const state = this.store.get()
+          if (state.askSilent === true) return
+          const chatId = state.lastChatId
+          if (chatId === undefined) return
+          void this.chain(() => this.lark.sendCard(
+            chatId,
+            buildAskTimeoutReminderCard(entry.questions, questionId, waitSeconds, entry.sourceLabel),
+          )).catch(error => this.ctx.logger.warn('dsh-feishu: ask timeout reminder failed: %o', error))
+        }, timeoutMs)
+        entry.timeoutTimer.unref?.()
+      }
       // Race mode uses the entry handle to dismiss the card when downstream
       // wins (R-B); legacy callers omit it.
       onEntry?.(entry)
       this.askRequestIds.set(request, questionId)
       request.signal?.addEventListener('abort', () => {
         if (!this.pendingAsks.delete(questionId)) return
+        this.clearAskTimeout(entry)
         this.closeAskCard(entry, buildAskDismissedCard(entry.questions, 'cancelled', ''))
         this.rotateOnAskSettle(entry)
         entry.reject(new UserQuestionError('ask_user_question was aborted before the user answered', 'ASK_ABORTED'))
@@ -2937,6 +2984,7 @@ export class FeishuBot {
         }
         if (messageId === undefined) {
           this.pendingAsks.delete(questionId)
+          this.clearAskTimeout(entry)
           entry.reject(new UserQuestionError('the ask card could not be delivered', 'CARD_SEND_FAILED'))
           return
         }
@@ -2957,6 +3005,7 @@ export class FeishuBot {
   private dismissAskEntry(entry: PendingAsk, by: string): void {
     if (entry.settled || !this.pendingAsks.delete(entry.questionId)) return
     entry.settled = true
+    this.clearAskTimeout(entry)
     this.closeAskCard(entry, buildAskDismissedCard(entry.questions, 'elsewhere', by))
     this.rotateOnAskSettle(entry)
     entry.reject(new UserQuestionError(`answered on ${by} before the phone submitted`, 'ANSWERED_ELSEWHERE'))
@@ -3300,6 +3349,7 @@ export class FeishuBot {
       return
     }
     this.pendingAsks.delete(parsed.questionId)
+    this.clearAskTimeout(entry)
     if (entry.cardClosed !== true) {
       entry.cardClosed = true
       if (entry.messageId === undefined) {
@@ -3314,10 +3364,14 @@ export class FeishuBot {
         await this.closeCardMessage(entry.messageId, entry.terminalCard ?? buildAskAnsweredCard(entry.questions, result.answers))
       }
       entry.resolve({ answers: result.answers })
-      // Same-chain rotation (already inside chain — never re-enqueue). The
-      // bound-session gate mirrors rotateOnAskSettle for the other terminal
-      // paths; the phone submitted, so this entry is the bound session's.
-      if (this.runState.running && this.cardMessageId !== undefined) await this.rotateCard()
+      // Same-chain rotation (already inside chain — never re-enqueue). Mirror
+      // rotateOnAskSettle's bound-session gate: with foreignAskAnswer=on the
+      // phone may have just answered a FOREIGN session's ask, which must NOT
+      // rotate the bound session's live process card. The old assumption that
+      // a phone submit is always the bound session's no longer holds.
+      const bound = this.binder.getSessionId()
+      const foreign = entry.sessionId !== undefined && bound !== undefined && entry.sessionId !== bound
+      if (!foreign && this.runState.running && this.cardMessageId !== undefined) await this.rotateCard()
     })
   }
 
