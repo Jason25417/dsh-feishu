@@ -126,9 +126,19 @@ export function outboundFileTypeOf(fileName: string): OutboundFileType {
   return EXTENSION_FILE_TYPES[fileName.slice(dot + 1).toLowerCase()] ?? 'stream'
 }
 
-/** Feishu images endpoint ceiling: uploads over 10MB must use the file channel. */
+/**
+ * Feishu images endpoint ceiling: uploads over 10MB must use the file channel.
+ * Feishu docs state plain "MB" without defining the base; we assume 2^20
+ * (1024*1024). If the server actually judges by 10^6, a payload in the
+ * 10^6..2^20 gap routes to the image channel and gets a server-side rejection —
+ * a readable FeishuApiError via the tool's failure mapping, never a silent drop.
+ */
 export const OUTBOUND_IMAGE_MAX_BYTES = 10 * 1024 * 1024
-/** Feishu files endpoint hard ceiling: nothing larger uploads, by any route. */
+/**
+ * Feishu files endpoint hard ceiling: nothing larger uploads, by any route.
+ * Same base assumption as OUTBOUND_IMAGE_MAX_BYTES (2^20); a 10^6-based server
+ * verdict on the 30*10^6..30*2^20 gap surfaces as the same readable rejection.
+ */
 export const OUTBOUND_FILE_MAX_BYTES = 30 * 1024 * 1024
 
 /** Machine-readable failure codes for THIS layer's local prechecks. */
@@ -187,8 +197,10 @@ export interface OutboundSendResult {
 /**
  * Route one local file to a Feishu chat: stat precheck → read once → magic-
  * byte classification → images channel or files channel. Throws
- * OutboundMediaError('file-too-large') for >30MB without reading, and
- * propagates gateway failures (FeishuApiError) to the caller.
+ * OutboundMediaError('file-too-large') for >30MB — before the read via the
+ * stat gate, and again after the read against `bytes.length` (the stat can go
+ * stale if the file grows in between; TOCTOU) — and propagates gateway
+ * failures (FeishuApiError) to the caller.
  */
 export async function sendMediaFile(
   gateway: MediaSendGateway,
@@ -206,6 +218,16 @@ export async function sendMediaFile(
     )
   }
   const bytes = await fs.readFile(filePath)
+  // Post-read recheck against the bytes actually read: the stat→read window is
+  // a TOCTOU gap — a file that grew in between would otherwise ride the stale
+  // (passing) size onto the wire and fail server-side. Fail locally instead,
+  // through the same file-too-large path.
+  if (bytes.length > OUTBOUND_FILE_MAX_BYTES) {
+    throw new OutboundMediaError(
+      'file-too-large',
+      `file grew past the ${OUTBOUND_FILE_MAX_BYTES} byte Feishu upload limit between stat and read (${bytes.length} bytes)`,
+    )
+  }
   const mediaType = sniffOutboundImageMediaType(bytes)
   if (mediaType !== undefined && size <= OUTBOUND_IMAGE_MAX_BYTES) {
     const imageKey = await gateway.uploadImage(bytes, { mediaType })

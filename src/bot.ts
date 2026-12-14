@@ -708,10 +708,11 @@ export class FeishuBot {
    * message can carry @mentions, so a group image/file counts as addressed
    * when THIS chat is the bot's current dispatch surface (the operator has
    * been driving from here) and a session is bound. A group that never
-   * touched the bot never receives media injection. Folders stay outside the
-   * exception — they cannot be downloaded at all, so they are dropped here
-   * (silent, same as any other unsupported group type) even on the dispatch
-   * surface.
+   * touched the bot never receives media injection. Folders ride that same
+   * file exception through this gate (their msg_type is 'file', the folder
+   * shape being file_name="folder") and are declined silently inside
+   * handleFile's group branch — net behavior identical to the unsupported
+   * group types, the refusal just lives one layer down.
    */
   private groupGate(message: InboundMessage): boolean {
     if (message.mentions.length === 0) {

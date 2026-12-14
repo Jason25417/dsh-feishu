@@ -65,7 +65,7 @@ function oneLineReason(error: unknown): string {
 export function describeSendFailure(error: unknown): string {
   if (error instanceof OutboundMediaError) {
     return `发送失败：文件超过飞书单文件 ${Math.round(OUTBOUND_FILE_MAX_BYTES / 1024 / 1024)}MB 上传上限，`
-      + `未读取文件内容。请压缩、拆分后再发送，或改用其他方式分享。`
+      + `请压缩、拆分后再发送，或改用其他方式分享。`
   }
   if (isPermissionDenied(error)) {
     const api = error as FeishuApiError

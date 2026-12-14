@@ -235,6 +235,22 @@ test('a non-permission Feishu error keeps its code without the permission guidan
   assert.ok(!value.text.includes('im:resource'), 'no permission guidance for other failures')
 })
 
+test('a FeishuApiError at the send stage maps to the same readable guidance', async () => {
+  // Upload succeeded; the msg send (uploadFile→sendFileMessage) is what threw.
+  const { calls, tool } = makeDeps({ gatewayThrows: { sendFileMessage: new FeishuApiError(99991663, '') } })
+  const value = await tool.execute({ file_path: '/tmp/report.pdf' }, {})
+  assert.equal(value.ok, false)
+  assert.ok(value.text.includes('im:resource'), 'the guidance names the scope')
+  assert.ok(value.text.includes('开放平台'), 'the guidance names where to fix it')
+  assert.ok(value.text.includes('发布版本'), 'the guidance names the publish step')
+  assert.ok(value.text.includes('99991663'), 'the real Feishu code is kept')
+  assert.deepEqual(
+    calls.filter(c => Array.isArray(c)),
+    [['uploadFile', 'report.pdf', 'pdf']],
+    'the upload completed before the send stage failed',
+  )
+})
+
 test('a plain gateway failure returns a readable result instead of throwing', async () => {
   const { tool } = makeDeps({ gatewayThrows: { uploadFile: new Error('socket hang up') } })
   const value = await tool.execute({ file_path: '/tmp/report.pdf' }, {})

@@ -157,3 +157,31 @@ test('a file over 30MB is rejected by the stat precheck without reading', async 
   assert.deepEqual(fs.calls, ['stat'])
   assert.deepEqual(gateway.calls, [])
 })
+
+test('a file at exactly 30MB (= OUTBOUND_FILE_MAX_BYTES) sends through the file channel', async () => {
+  const gateway = fakeGateway()
+  // The > (not >=) boundary: stat size equal to the ceiling passes the gate.
+  const fs = fakeFs(OUTBOUND_FILE_MAX_BYTES, TEXT_BYTES)
+  const result = await sendMediaFile(gateway, fs, 'oc_chat', '/tmp/exact.bin')
+  assert.deepEqual(result, { channel: 'file', messageId: 'om_file_1' })
+  assert.deepEqual(gateway.calls.map(c => c[0]), ['uploadFile', 'sendFile'])
+})
+
+test('a file that grew past 30MB between stat and read is rechecked against the bytes', async () => {
+  const gateway = fakeGateway()
+  // TOCTOU shape: the stat size passes the gate, but the bytes actually read
+  // exceed the ceiling — the post-read recheck must catch it before upload.
+  const fs = fakeFs(TEXT_BYTES.length, new Uint8Array(OUTBOUND_FILE_MAX_BYTES + 1))
+  await assert.rejects(
+    sendMediaFile(gateway, fs, 'oc_chat', '/tmp/grew.bin'),
+    error => {
+      assert.ok(error instanceof OutboundMediaError)
+      assert.equal(error.code, 'file-too-large')
+      assert.match(error.message, /31457280/) // 30 * 1024 * 1024
+      return true
+    },
+  )
+  // Both gates ran; nothing reached the gateway.
+  assert.deepEqual(fs.calls, ['stat', 'read'])
+  assert.deepEqual(gateway.calls, [])
+})
