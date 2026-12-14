@@ -16,11 +16,13 @@
  * {@link FeishuApiError} and retries rate limits with exponential backoff.
  */
 
+import { randomUUID } from 'node:crypto'
 import * as lark from '@larksuiteoapi/node-sdk'
 import type { AnyCard } from './card.ts'
+import type { MediaSendGateway, OutboundFileType, OutboundImageMediaType } from './outbound.ts'
 
 /** Minimal outbound surface the bot depends on (mockable in tests). */
-export interface LarkGateway {
+export interface LarkGateway extends MediaSendGateway {
   /** Open the event stream; `onMessage` is the sync enqueue-only callback. */
   start(onMessage: (data: unknown) => void): Promise<void>
   close(): void
@@ -33,6 +35,9 @@ export interface LarkGateway {
   react(messageId: string, emojiType: string): Promise<void>
   /** Download one image resource; undefined on failure (best-effort). */
   downloadImage(messageId: string, imageKey: string): Promise<Uint8Array | undefined>
+  /** Download one file resource (same message-resource endpoint, type=file);
+   *  undefined on failure (best-effort), mirroring downloadImage. */
+  downloadFile(messageId: string, fileKey: string): Promise<Uint8Array | undefined>
   /** The bot's own open_id (mention routing); undefined when unresolvable. */
   fetchBotOpenId(): Promise<string | undefined>
 }
@@ -129,10 +134,11 @@ const BASE_DELAY_MS = 500
 /** Feishu rate-limit business codes treated like HTTP 429. */
 const RETRYABLE_FEISHU_CODES = new Set([230020, 11232])
 
-/** The `{ code, msg }` envelope every Feishu OpenAPI response body has. */
+/** The `{ code, msg, data }` envelope every Feishu OpenAPI response body has. */
 interface FeishuEnvelope {
   code?: unknown
   msg?: unknown
+  data?: unknown
 }
 
 function envelopeOf(value: unknown): FeishuEnvelope | undefined {
@@ -143,6 +149,31 @@ function envelopeOf(value: unknown): FeishuEnvelope | undefined {
 function bodyCode(result: unknown): number | undefined {
   const code = envelopeOf(result)?.code
   return typeof code === 'number' ? code : undefined
+}
+
+/**
+ * The `data` object of an OpenAPI body. `client.request` returns the body
+ * VERBATIM (unlike the generated `im.*` methods, which unwrap `.data` and
+ * thereby discard `code`/`msg`) — that envelope is what requestFeishu
+ * normalizes, so the multipart uploads go through it and their business
+ * errors keep the readable Feishu code.
+ */
+function envelopeDataOf(result: unknown): Record<string, unknown> | undefined {
+  const data = envelopeOf(result)?.data
+  return data !== null && typeof data === 'object' ? data as Record<string, unknown> : undefined
+}
+
+/**
+ * Pull `image_key`/`file_key` out of a fulfilled upload body. requestFeishu
+ * has already rejected non-zero codes, so a missing key here means an
+ * unexpected response shape — a plain Error, not a silent undefined.
+ */
+function mediaKeyOf(response: unknown, key: 'image_key' | 'file_key', what: string): string {
+  const value = envelopeDataOf(response)?.[key]
+  if (typeof value !== 'string' || value === '') {
+    throw new Error(`feishu ${what} returned no ${key}`)
+  }
+  return value
 }
 
 /** HTTP status attached to a thrown SDK/axios error, when present. */
@@ -639,11 +670,31 @@ export class LarkClient implements LarkGateway {
   }
 
   async downloadImage(messageId: string, imageKey: string): Promise<Uint8Array | undefined> {
+    return this.downloadResource(messageId, imageKey, 'image')
+  }
+
+  async downloadFile(messageId: string, fileKey: string): Promise<Uint8Array | undefined> {
+    return this.downloadResource(messageId, fileKey, 'file')
+  }
+
+  /**
+   * Shared body of downloadImage/downloadFile: GET im/v1/messages/:id/
+   * resources/:key with `type` picking the resource kind (user-sent images
+   * AND files must both go through this endpoint — the standalone images/
+   * files download endpoints only serve the bot's own uploads). Aggregate the
+   * response stream into bytes; any failure is sink-reported and degrades to
+   * undefined, exactly like every best-effort operation here.
+   */
+  private async downloadResource(
+    messageId: string,
+    fileKey: string,
+    type: 'image' | 'file',
+  ): Promise<Uint8Array | undefined> {
     try {
       const response = await requestFeishu(
         () => this.client.im.messageResource.get({
-          params: { type: 'image' },
-          path: { ...this.pathSeam, message_id: messageId, file_key: imageKey },
+          params: { type },
+          path: { ...this.pathSeam, message_id: messageId, file_key: fileKey },
         }),
         { sleep: this.sleep },
       )
@@ -655,9 +706,106 @@ export class LarkClient implements LarkGateway {
       }
       return new Uint8Array(Buffer.concat(chunks))
     } catch (error) {
-      this.onError('download-image', error)
+      this.onError(`download-${type}`, error)
       return undefined
     }
+  }
+
+  /**
+   * Upload ≤10MB image bytes for sending (im/v1/images, image_type=message).
+   * The multipart shape matches the SDK's generated `im.image.create` (its
+   * type: `{ data: { image_type: 'message' | 'avatar'; image: Buffer |
+   * fs.ReadStream } }`, runtime sets Content-Type: multipart/form-data over
+   * the plain object — axios 1.x serializes that into form-data with Buffer
+   * values as binary parts). The request goes through `client.request`
+   * instead so the response body keeps its `{code,msg,data}` envelope and
+   * requestFeishu can normalize business errors into a FeishuApiError with
+   * the real code (234006 oversize, permission denials) for the tool layer to
+   * map. Throws on failure — the caller owns the error copy. `image.mediaType`
+   * is accepted for signature symmetry with the routing layer and future
+   * logging; Feishu re-sniffs the bytes server-side, so it is not sent.
+   */
+  async uploadImage(bytes: Uint8Array, _image: { mediaType: OutboundImageMediaType }): Promise<string> {
+    const response = await requestFeishu(
+      () => this.client.request({
+        url: '/open-apis/im/v1/images',
+        method: 'POST',
+        headers: { 'Content-Type': 'multipart/form-data' },
+        data: { image_type: 'message', image: Buffer.from(bytes) },
+      }),
+      { sleep: this.sleep },
+    )
+    return mediaKeyOf(response, 'image_key', 'image upload')
+  }
+
+  /**
+   * Upload ≤30MB file bytes (im/v1/files). Same envelope rationale as
+   * uploadImage; the generated `im.file.create` type pins the multipart
+   * shape: `{ data: { file_type: 'opus'|'mp4'|'pdf'|'doc'|'xls'|'ppt'|
+   * 'stream'; file_name: string; file: Buffer | fs.ReadStream } }`.
+   */
+  async uploadFile(bytes: Uint8Array, file: { fileName: string; fileType: OutboundFileType }): Promise<string> {
+    const response = await requestFeishu(
+      () => this.client.request({
+        url: '/open-apis/im/v1/files',
+        method: 'POST',
+        headers: { 'Content-Type': 'multipart/form-data' },
+        data: {
+          file_type: file.fileType,
+          file_name: file.fileName,
+          file: Buffer.from(bytes),
+        },
+      }),
+      { sleep: this.sleep },
+    )
+    return mediaKeyOf(response, 'file_key', 'file upload')
+  }
+
+  /**
+   * Send msg_type=image to a chat (im/v1/message create). The uuid idempotency
+   * key is generated ONCE per logical send, OUTSIDE the requestFeishu closure:
+   * its retry loop re-runs the same closure, so every backoff attempt carries
+   * the SAME key — a request that times out after the server accepted it
+   * cannot send twice (Feishu dedupes by uuid for 1 hour). Unlike the card
+   * sends, failures THROW (FeishuApiError via requestFeishu): this is a
+   * tool-driven delivery whose caller must see and map the error.
+   */
+  async sendImageMessage(chatId: string, imageKey: string): Promise<string | undefined> {
+    const uuid = randomUUID()
+    const response = await requestFeishu(
+      () => this.client.im.message.create({
+        // Same spread-as-pathSeam note as sendText.
+        ...(this.pathSeam === undefined ? {} : { path: this.pathSeam }),
+        params: { receive_id_type: 'chat_id' },
+        data: {
+          receive_id: chatId,
+          msg_type: 'image',
+          content: JSON.stringify({ image_key: imageKey }),
+          uuid,
+        },
+      }),
+      { sleep: this.sleep },
+    )
+    return response?.data?.message_id
+  }
+
+  /** Send msg_type=file to a chat; same uuid idempotency as sendImageMessage. */
+  async sendFileMessage(chatId: string, fileKey: string): Promise<string | undefined> {
+    const uuid = randomUUID()
+    const response = await requestFeishu(
+      () => this.client.im.message.create({
+        ...(this.pathSeam === undefined ? {} : { path: this.pathSeam }),
+        params: { receive_id_type: 'chat_id' },
+        data: {
+          receive_id: chatId,
+          msg_type: 'file',
+          content: JSON.stringify({ file_key: fileKey }),
+          uuid,
+        },
+      }),
+      { sleep: this.sleep },
+    )
+    return response?.data?.message_id
   }
 
   async fetchBotOpenId(): Promise<string | undefined> {
