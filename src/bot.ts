@@ -27,8 +27,8 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { createUserMessage, type ContentBlock, type ImageBlock, type LlmRuntime, type ReasoningEffortId } from '@deepseek-ai/dsh-llm'
-import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
+import { createUserMessage, type ContentBlock, type FileBlock, type ImageBlock, type LlmRuntime, type ReasoningEffortId } from '@deepseek-ai/dsh-llm'
+import type { FileAttachmentRef, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import type { ModelSelection } from '@deepseek-ai/dsh-agent'
 import { SessionId, type Session, type SessionEvent } from '@deepseek-ai/dsh-session'
 import { randomUUID } from 'node:crypto'
@@ -155,6 +155,8 @@ import {
 interface AttachmentsLike {
   readonly imageLimits?: { readonly maxImageBytes: number; readonly mediaTypes: readonly string[] }
   saveImage(input: { data: Uint8Array; mediaType: string; name?: string }): Promise<unknown>
+  /** Verbatim file commit — no admission limits on the host side (any bytes accepted). */
+  saveFile(input: { data: Uint8Array; name?: string }): Promise<unknown>
 }
 
 /** Structural view of the host's approval waterfall request (dsh-user-approval). */
@@ -702,15 +704,18 @@ export class FeishuBot {
    * spam the chat. Without a resolvable bot open_id any mention counts (a
    * gate that dropped everything forever would be worse than a loose one).
    *
-   * Images are the one exception to the mention rule: an image message cannot
-   * carry @mentions, so a group image counts as addressed when THIS chat is
-   * the bot's current dispatch surface (the operator has been driving from
-   * here) and a session is bound. A group that never touched the bot never
-   * receives image injection.
+   * Images and files are the one exception to the mention rule: neither
+   * message can carry @mentions, so a group image/file counts as addressed
+   * when THIS chat is the bot's current dispatch surface (the operator has
+   * been driving from here) and a session is bound. A group that never
+   * touched the bot never receives media injection. Folders stay outside the
+   * exception — they cannot be downloaded at all, so they are dropped here
+   * (silent, same as any other unsupported group type) even on the dispatch
+   * surface.
    */
   private groupGate(message: InboundMessage): boolean {
     if (message.mentions.length === 0) {
-      return message.messageType === 'image'
+      return (message.messageType === 'image' || message.messageType === 'file')
         && this.store.get().lastChatId === message.chatId
         && this.boundId() !== undefined
     }
@@ -740,6 +745,14 @@ export class FeishuBot {
     }
     if (message.messageType === 'image') {
       await this.handleImage(message)
+      return
+    }
+    // File/folder messages route to their own handler; handleFile declines
+    // folders with a friendly p2p reply (group folders stay silent — the
+    // existing unsupported-type policy) and never lets a folder reach the
+    // download path (a folder's key cannot be fetched via API).
+    if (message.messageType === 'file' || message.messageType === 'folder') {
+      await this.handleFile(message)
       return
     }
     if (message.messageType !== 'text' || message.text === undefined || message.text === '') {
@@ -1726,7 +1739,7 @@ export class FeishuBot {
    * message was not delivered and names the pending ask — a second card here
    * would both contradict that reply and duplicate it (R6).
    */
-  private async notifyUndelivered(reason: 'prompt' | 'image'): Promise<void> {
+  private async notifyUndelivered(reason: 'prompt' | 'image' | 'file'): Promise<void> {
     try {
       const state = this.store.get()
       if (state.askSilent === true) return // global ask-card silence — log only
@@ -1851,6 +1864,81 @@ export class FeishuBot {
     }
     await this.lark.react(message.messageId, EMOJI_SEEN)
     await this.notifyUndelivered('image')
+  }
+
+  /**
+   * A file message from an operator (or a folder, which is declined before any
+   * download): full guard mirror of handleImage — read-only view, missing
+   * resource key, missing attachment service, download failure, unbound
+   * refusal — then commit a durable file attachment and inject a file-block
+   * user message through the shared steer/followup channel. Files never enter
+   * a provider request (no input-modality risk, unlike images), and the host's
+   * `saveFile` carries no admission limits, so there is no size-limit guard;
+   * the inbound size is unknowable from the message content and a server-side
+   * refusal surfaces as the friendly download-failure line (R4).
+   */
+  private async handleFile(message: InboundMessage): Promise<void> {
+    // A folder's file_key can never be fetched through the API (official doc:
+    // folders cannot be downloaded by key) — decline it here with a friendly
+    // reply instead of a confusing download error. Groups stay silent, same
+    // as every other unsupported group type.
+    if (message.isFolder || message.messageType === 'folder') {
+      if (message.chatType === 'group') return
+      await this.reply('文件夹不支持下载，请发送文件夹里的单个文件。')
+      return
+    }
+    if (this.binder.isReadOnlyView()) {
+      await this.reply('当前为只读旁观（该会话正由另一进程驱动），文件无法注入；发 /resume 切换会话。')
+      return
+    }
+    if (message.fileKey === undefined) {
+      await this.reply('文件消息缺少可下载的资源，无法注入。')
+      return
+    }
+    const attachments = this.ctx.get('attachments') as AttachmentsLike | undefined
+    if (attachments === undefined || typeof attachments.saveFile !== 'function') {
+      await this.reply('当前 profile 没有附件服务，文件无法进会话。')
+      return
+    }
+    const bytes = await this.lark.downloadFile(message.messageId, message.fileKey)
+    if (bytes === undefined || bytes.length === 0) {
+      // R4: the inbound size is unknowable up front, so an oversized file and
+      // any other download failure are indistinguishable here — one friendly
+      // line that names both the retry and the compress escape hatch.
+      await this.reply('文件过大或无法下载，请重发或压缩后重试。')
+      return
+    }
+    let ref: FileAttachmentRef
+    try {
+      ref = await attachments.saveFile({
+        data: bytes,
+        name: message.fileName ?? 'feishu-file',
+      }) as FileAttachmentRef
+    } catch (error) {
+      const reason = clipLine(String(error instanceof Error ? error.message : error), 200)
+      await this.reply(`文件入库失败：${reason === '' ? '未知错误' : reason}`)
+      return
+    }
+    const block: FileBlock = { type: 'file', attachment: ref }
+    const outcome = await this.injectContent([block])
+    if (outcome === 'refused') {
+      const asks = this.liveForeignAsks()
+      const names = asks.map(foreignAskLabel)
+      await this.reply(
+        names.length > 0
+          ? `尚未绑定会话，这个文件没有投递。${names.join('、')} 的提问仍在等待回答，请在电脑端对应会话里回答。`
+          : '尚未绑定会话。发 /resume 进入一个会话后再发文件。',
+      )
+      // R6: file was NOT injected — the reply above says so and names the
+      // pending ask; a "文件已注入" card here would be false.
+      return
+    }
+    if (outcome === 'opened') {
+      // Same reaction tie-in as a text prompt: the file opened the turn.
+      this.turnOriginMessageId = message.messageId
+    }
+    await this.lark.react(message.messageId, EMOJI_SEEN)
+    await this.notifyUndelivered('file')
   }
 
   /**
