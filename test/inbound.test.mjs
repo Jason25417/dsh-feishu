@@ -47,6 +47,78 @@ test('image messages without a usable key degrade to undefined', () => {
   assert.equal(parseReceiveEvent(payload({ message_type: 'image', content: 'not-json' })).imageKey, undefined)
 })
 
+test('file messages parse their file_key and file_name', () => {
+  const message = parseReceiveEvent(payload({
+    message_type: 'file',
+    content: JSON.stringify({ file_key: '75235e0c-4f92-430a-a99b-8446610223cg', file_name: 'test.txt' }),
+  }))
+  assert.equal(message.fileKey, '75235e0c-4f92-430a-a99b-8446610223cg')
+  assert.equal(message.fileName, 'test.txt')
+  assert.equal(message.isFolder, false)
+  assert.equal(message.text, undefined)
+})
+
+test('folder messages are flagged and never surface a downloadable key', () => {
+  // Official message-content doc: a folder carries its own msg_type with the
+  // file envelope (file_name literally "folder") and its key cannot be
+  // downloaded via API — the bot layer must decline it, not download it.
+  const message = parseReceiveEvent(payload({
+    message_type: 'folder',
+    content: JSON.stringify({ file_key: '75235e0c-4f92-430a-a99b-8446610223cg', file_name: 'folder' }),
+  }))
+  assert.equal(message.messageType, 'folder')
+  assert.equal(message.isFolder, true)
+  assert.equal(message.fileName, 'folder')
+  assert.equal(message.fileKey, undefined)
+})
+
+test('a file whose name is the folder signature is flagged as a folder too', () => {
+  const message = parseReceiveEvent(payload({
+    message_type: 'file',
+    content: JSON.stringify({ file_key: '75235e0c-4f92-430a-a99b-8446610223cg', file_name: 'folder' }),
+  }))
+  assert.equal(message.isFolder, true)
+  assert.equal(message.fileKey, undefined)
+  assert.equal(message.fileName, 'folder')
+})
+
+test('file messages without a usable key degrade to undefined', () => {
+  const missing = parseReceiveEvent(payload({
+    message_type: 'file',
+    content: JSON.stringify({ file_name: 'test.txt' }),
+  }))
+  assert.equal(missing.fileKey, undefined)
+  assert.equal(parseReceiveEvent(payload({ message_type: 'file', content: '{}' })).fileKey, undefined)
+  assert.equal(parseReceiveEvent(payload({ message_type: 'file', content: '{}' })).fileName, undefined)
+})
+
+test('file messages with malformed content degrade to unsupported', () => {
+  const message = parseReceiveEvent(payload({ message_type: 'file', content: 'not-json' }))
+  assert.equal(message.fileKey, undefined)
+  assert.equal(message.fileName, undefined)
+  assert.equal(message.isFolder, false)
+})
+
+test('audio and media still parse as unsupported', () => {
+  const audio = parseReceiveEvent(payload({
+    message_type: 'audio',
+    content: JSON.stringify({ file_key: '75235e0c-4f92-430a-a99b-8446610223cg', duration: 2000 }),
+  }))
+  assert.equal(audio.messageType, 'audio')
+  assert.equal(audio.fileKey, undefined)
+  assert.equal(audio.fileName, undefined)
+  assert.equal(audio.isFolder, false)
+  assert.equal(audio.text, undefined)
+  const media = parseReceiveEvent(payload({
+    message_type: 'media',
+    content: JSON.stringify({ file_key: '75235e0c-4f92-430a-a99b-8446610223cg', image_key: 'img_v2_abc', duration: 2000 }),
+  }))
+  assert.equal(media.messageType, 'media')
+  assert.equal(media.fileKey, undefined)
+  assert.equal(media.imageKey, undefined)
+  assert.equal(media.isFolder, false)
+})
+
 test('group text strips mention placeholders and collects mention ids', () => {
   const message = parseReceiveEvent(payload({
     chat_type: 'group',

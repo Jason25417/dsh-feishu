@@ -27,6 +27,17 @@ export interface InboundMessage {
   readonly text: string | undefined
   /** `image_key` for `image` messages; undefined otherwise. */
   readonly imageKey: string | undefined
+  /** `file_key` for `file` messages; undefined otherwise — a folder's key is never surfaced (see `isFolder`). */
+  readonly fileKey: string | undefined
+  /** `file_name` for `file` and `folder` messages; undefined otherwise. */
+  readonly fileName: string | undefined
+  /**
+   * True for `folder` messages (msg_type `folder`, or a `file` whose name is
+   * literally "folder" — the documented folder signature). A folder's key
+   * cannot be downloaded through the API, so the bot layer can decline it
+   * with a friendly reply instead of routing it into the download path.
+   */
+  readonly isFolder: boolean
   /** @mentions carried by the message (group traffic; empty in p2p). */
   readonly mentions: readonly InboundMention[]
 }
@@ -98,6 +109,9 @@ export function parseReceiveEvent(payload: unknown): InboundMessage | undefined 
   }
   let text: string | undefined
   let imageKey: string | undefined
+  let fileKey: string | undefined
+  let fileName: string | undefined
+  let isFolder = false
   if (messageType === 'text') {
     // Text message content is a JSON envelope: {"text":"..."} — degrade to
     // raw string when the envelope is not JSON (defensive; SDK sends JSON).
@@ -128,6 +142,23 @@ export function parseReceiveEvent(payload: unknown): InboundMessage | undefined 
     } catch {
       // no usable key — the caller treats it as an unsupported message
     }
+  } else if (messageType === 'file' || messageType === 'folder') {
+    // File content is a JSON envelope: {"file_key":"...","file_name":"..."}.
+    try {
+      const parsed: unknown = JSON.parse(message?.content ?? '')
+      const key = (parsed as { file_key?: unknown }).file_key
+      const name = (parsed as { file_name?: unknown }).file_name
+      if (typeof key === 'string' && key !== '') fileKey = key
+      if (typeof name === 'string' && name !== '') fileName = name
+    } catch {
+      // no usable fields — the caller treats it as an unsupported message
+    }
+    // A folder shares the file envelope with the name literally "folder" (its
+    // own msg_type in the official content doc) but "无法通过 API 方式基于 Key
+    // 下载文件夹" — flag it and never surface the key, so the bot layer can
+    // decline with a friendly reply instead of a download attempt.
+    isFolder = messageType === 'folder' || fileName === 'folder'
+    if (isFolder) fileKey = undefined
   }
   return {
     openId,
@@ -137,6 +168,9 @@ export function parseReceiveEvent(payload: unknown): InboundMessage | undefined 
     messageType,
     text,
     imageKey,
+    fileKey,
+    fileName,
+    isFolder,
     mentions,
   }
 }
