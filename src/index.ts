@@ -40,13 +40,15 @@ import { registerPanelRpc, type PanelRpcDeps } from './panel-rpc.ts'
 import { LarkClient, type PanelConnection } from './lark-client.ts'
 import { UpgradeService } from './upgrade-rpc.ts'
 import { runOnboard, type AskSeam, type CredentialsSource } from './onboard.ts'
+import { buildFeishuSendFileTool } from './send-file-tool.ts'
 import { resolveStatePath, StateStore } from './state-store.ts'
 
 export const name = 'dsh-feishu'
 
-/** Seams consumed: the agent service that drives sessions, plus the skill
- *  registry that serves the bundled usage/config guide. */
-export const inject = ['agents', 'skills']
+/** Seams consumed: the agent service that drives sessions, the skill
+ *  registry that serves the bundled usage/config guide, and the tool
+ *  registry that hosts the model-facing feishu_send_file tool. */
+export const inject = ['agents', 'skills', 'tools']
 
 export { Config, resolveConfig, liveConfig, readConfigValue, projectLiveConfig }
 export type { ResolvedConfig, LiveConfig }
@@ -249,7 +251,7 @@ const SKILL_RESOURCE_BASE = {
 const SKILL_INVOCATION = { modelInvocable: true, userInvocable: true } as const
 
 /** Routing description; must stay identical to the SKILL.md frontmatter (asserted in tests). */
-const SKILL_DESCRIPTION = 'dsh 飞书机器人插件配置指南：飞书/Lark 接入、机器人申请、手机端控制 dsh、卡片交互、后台推送。首次配置用桌面 TUI /feishu-onboard 扫码建应用并写入凭据与 operators；日常用左侧导航栏「飞书机器人」独立页（desktop/web，与 Plugins 同级；右上角查版本或升级，显示长连接状态）。手动见 cordis.patch.yml config 段 20 键（含 mode/operators/凭据 refs/askRace/askRouterTakeover/foreignAskAnswer/askTimeoutMs/navbarEntry/stateScope 等）、DSH_FEISHU_* 环境变量、operators 空=配对模式、dsh-feishu-state.json 为运行态配置。触发词：飞书、feishu、lark、机器人。'
+const SKILL_DESCRIPTION = 'dsh 飞书机器人插件配置指南：飞书/Lark 接入、机器人申请、手机端控制 dsh、卡片交互、后台推送。首次配置用桌面 TUI /feishu-onboard 扫码建应用并写入凭据与 operators；日常用左侧导航栏「飞书机器人」独立页（desktop/web，与 Plugins 同级；右上角查版本或升级，显示长连接状态）。手动见 cordis.patch.yml config 段 20 键（含 mode/operators/凭据 refs/askRace/askRouterTakeover/foreignAskAnswer/askTimeoutMs/navbarEntry/stateScope 等）、DSH_FEISHU_* 环境变量、operators 空=配对模式、dsh-feishu-state.json 为运行态配置。向 agent 要文件/图片时 agent 用 feishu_send_file 工具发回（≤30MB；图片>10MB 以文件卡片送达；需会话已绑定）。触发词：飞书、feishu、lark、机器人。'
 
 const SKILL_CANDIDATE: SkillCandidate = {
   name: SKILL_PROVIDER_NAME,
@@ -614,6 +616,26 @@ export function apply(ctx: Context, config: Config = {}): void {
 
   /** The single SessionBinder, shared by every arm and the panel's unbind. */
   const panelBinder = new SessionBinder(ctx)
+
+  // feishu_send_file — the agent-side outbound media tool. Registered
+  // BEFORE the dormant early-return (like the skills provider and the
+  // onboard command): the tool exists whenever the plugin loads, and its
+  // execute guards read the arm state live, so a dormant bot answers with
+  // a readable error instead of the tool missing entirely. Every
+  // dependency is a closure over THIS scope — reconnects swap
+  // `lastConnection`, rebinds and watch-mode flips are seen at call time
+  // without re-registering. A tools-less composition (test mocks) only
+  // warns: it must never take the plugin down.
+  try {
+    ctx.effect(() => ctx.tools.register(buildFeishuSendFileTool({
+      gateway: () => lastConnection,
+      boundSessionId: () => store.get().boundSessionId,
+      chatId: () => store.get().lastChatId,
+      isReadOnlyView: () => panelBinder.isReadOnlyView(),
+    })), 'dsh-feishu: feishu_send_file')
+  } catch (error) {
+    ctx.logger.warn('dsh-feishu: feishu_send_file registration failed: %o', error)
+  }
 
   // Upgrade chip: the standalone UpgradeService owns check/run; the panel
   // route delegates here. registerUpgradeRpc is deliberately NOT called —

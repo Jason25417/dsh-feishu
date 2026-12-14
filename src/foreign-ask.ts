@@ -190,7 +190,7 @@ export function buildForeignAskNoticeCard(asks: readonly ForeignAsk[]): Schema2C
 }
 
 /** Why a phone-side message could not answer the foreign ask. */
-export type UndeliveredReason = 'prompt' | 'image'
+export type UndeliveredReason = 'prompt' | 'image' | 'file'
 
 /**
  * Explicit receipt sent after an operator message that could be mistaken for
@@ -198,7 +198,7 @@ export type UndeliveredReason = 'prompt' | 'image'
  * still-waiting foreign session so the user is never left guessing.
  */
 export function buildAnswerUndeliveredCard(asks: readonly ForeignAsk[], reason: UndeliveredReason): Schema2Card {
-  const delivered = reason === 'image' ? '图片已注入当前会话' : '消息已投递到当前会话'
+  const delivered = reason === 'image' ? '图片已注入当前会话' : reason === 'file' ? '文件已注入当前会话' : '消息已投递到当前会话'
   const lines = questionLines(asks)
   const body = [
     { tag: 'markdown', content: `⚠️ **回答未投递**：${delivered}，并没有回答下面这个待答提问。` },
