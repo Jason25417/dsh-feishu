@@ -40,13 +40,15 @@ import { registerPanelRpc, type PanelRpcDeps } from './panel-rpc.ts'
 import { LarkClient, type PanelConnection } from './lark-client.ts'
 import { UpgradeService } from './upgrade-rpc.ts'
 import { runOnboard, type AskSeam, type CredentialsSource } from './onboard.ts'
+import { buildFeishuSendFileTool } from './send-file-tool.ts'
 import { resolveStatePath, StateStore } from './state-store.ts'
 
 export const name = 'dsh-feishu'
 
-/** Seams consumed: the agent service that drives sessions, plus the skill
- *  registry that serves the bundled usage/config guide. */
-export const inject = ['agents', 'skills']
+/** Seams consumed: the agent service that drives sessions, the skill
+ *  registry that serves the bundled usage/config guide, and the tool
+ *  registry that hosts the model-facing feishu_send_file tool. */
+export const inject = ['agents', 'skills', 'tools']
 
 export { Config, resolveConfig, liveConfig, readConfigValue, projectLiveConfig }
 export type { ResolvedConfig, LiveConfig }
@@ -614,6 +616,26 @@ export function apply(ctx: Context, config: Config = {}): void {
 
   /** The single SessionBinder, shared by every arm and the panel's unbind. */
   const panelBinder = new SessionBinder(ctx)
+
+  // feishu_send_file — the agent-side outbound media tool. Registered
+  // BEFORE the dormant early-return (like the skills provider and the
+  // onboard command): the tool exists whenever the plugin loads, and its
+  // execute guards read the arm state live, so a dormant bot answers with
+  // a readable error instead of the tool missing entirely. Every
+  // dependency is a closure over THIS scope — reconnects swap
+  // `lastConnection`, rebinds and watch-mode flips are seen at call time
+  // without re-registering. A tools-less composition (test mocks) only
+  // warns: it must never take the plugin down.
+  try {
+    ctx.effect(() => ctx.tools.register(buildFeishuSendFileTool({
+      gateway: () => lastConnection,
+      boundSessionId: () => store.get().boundSessionId,
+      chatId: () => store.get().lastChatId,
+      isReadOnlyView: () => panelBinder.isReadOnlyView(),
+    })), 'dsh-feishu: feishu_send_file')
+  } catch (error) {
+    ctx.logger.warn('dsh-feishu: feishu_send_file registration failed: %o', error)
+  }
 
   // Upgrade chip: the standalone UpgradeService owns check/run; the panel
   // route delegates here. registerUpgradeRpc is deliberately NOT called —
