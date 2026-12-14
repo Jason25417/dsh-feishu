@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { Readable } from 'node:stream'
 import { test } from 'node:test'
 import {
   bridgeSdkLogger,
@@ -8,6 +9,8 @@ import {
   mergeConnectionStatus,
   requestFeishu,
 } from '../lib/lark-client.js'
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
 test('warn matching "no <event> handler" downgrades to debug', () => {
   const entries = []
@@ -343,4 +346,160 @@ test('deleteCard returns false (never throws) on a business error or a thrown SD
   assert.equal(await client.deleteCard('om_ask_2'), false)
   assert.equal(errors.length, 2)
   assert.equal(errors[1][0], 'delete-card')
+})
+
+// ------------------------------------------- downloadResource / media gateway --
+
+/** A client whose messageResource.get returns one recorded payload + a stream. */
+function clientWithResource(handler) {
+  const errors = []
+  const client = new LarkClient({
+    appId: 'cli_test', appSecret: 'secret', domain: 'feishu',
+    onError: (what, error) => errors.push([what, error]),
+    sleep: async () => {},
+  })
+  let seen
+  ;(client.client.im.messageResource).get = async (payload) => {
+    seen = payload
+    return handler()
+  }
+  return { client, errors, getSeen: () => seen }
+}
+
+test('downloadImage fetches the message resource with type=image and aggregates bytes', async () => {
+  const { client, errors, getSeen } = clientWithResource(() => ({
+    getReadableStream: () => Readable.from([Buffer.from([0x41, 0x42]), Buffer.from([0x43])]),
+  }))
+  const bytes = await client.downloadImage('om_1', 'img_k')
+  assert.deepEqual(bytes, new Uint8Array([0x41, 0x42, 0x43]))
+  assert.deepEqual(getSeen(), {
+    params: { type: 'image' },
+    path: { message_id: 'om_1', file_key: 'img_k' },
+  })
+  assert.deepEqual(errors, [])
+})
+
+test('downloadFile uses the SAME endpoint with type=file (refactor pin, zero behavior change)', async () => {
+  const { client, errors, getSeen } = clientWithResource(() => ({
+    getReadableStream: () => Readable.from([Buffer.from([0x64, 0x6f, 0x63])]),
+  }))
+  const bytes = await client.downloadFile('om_2', 'file_k')
+  assert.deepEqual(bytes, new Uint8Array([0x64, 0x6f, 0x63]))
+  assert.deepEqual(getSeen(), {
+    params: { type: 'file' },
+    path: { message_id: 'om_2', file_key: 'file_k' },
+  })
+  assert.deepEqual(errors, [])
+})
+
+test('a missing response stream degrades to undefined for both resource kinds', async () => {
+  const { client } = clientWithResource(() => ({}))
+  assert.equal(await client.downloadImage('om_3', 'img_k'), undefined)
+  assert.equal(await client.downloadFile('om_3', 'file_k'), undefined)
+})
+
+test('download failures are sink-reported under download-image / download-file', async () => {
+  const { client, errors } = clientWithResource(() => { throw new Error('boom') })
+  assert.equal(await client.downloadImage('om_4', 'img_k'), undefined)
+  assert.equal(await client.downloadFile('om_4', 'file_k'), undefined)
+  assert.deepEqual(errors.map(e => e[0]), ['download-image', 'download-file'])
+})
+
+/** A client whose SDK `client.request` is recorded (the multipart upload path). */
+function clientWithRequest(responder) {
+  const client = new LarkClient({
+    appId: 'cli_test', appSecret: 'secret', domain: 'feishu',
+    sleep: async () => {},
+  })
+  let seen
+  ;(client.client).request = async (payload) => { seen = payload; return responder() }
+  return { client, getSeen: () => seen }
+}
+
+test('uploadImage posts multipart to im/v1/images and returns the image_key', async () => {
+  const { client, getSeen } = clientWithRequest(() => ({ code: 0, data: { image_key: 'img_v2_1' } }))
+  const key = await client.uploadImage(new Uint8Array([1, 2, 3]), { mediaType: 'image/png' })
+  assert.equal(key, 'img_v2_1')
+  const seen = getSeen()
+  assert.equal(seen.url, '/open-apis/im/v1/images')
+  assert.equal(seen.method, 'POST')
+  assert.equal(seen.headers['Content-Type'], 'multipart/form-data')
+  assert.equal(seen.data.image_type, 'message')
+  assert.ok(Buffer.isBuffer(seen.data.image))
+  assert.deepEqual([...seen.data.image], [1, 2, 3])
+})
+
+test('uploadImage surfaces the Feishu business code as a FeishuApiError', async () => {
+  const { client } = clientWithRequest(() => ({ code: 234006, msg: 'file limit exceeded' }))
+  await assert.rejects(
+    client.uploadImage(new Uint8Array([1]), { mediaType: 'image/png' }),
+    error => {
+      assert.ok(error instanceof FeishuApiError)
+      assert.equal(error.feishuCode, 234006)
+      assert.equal(error.msg, 'file limit exceeded')
+      return true
+    },
+  )
+})
+
+test('uploadFile posts file_type/file_name/file to im/v1/files and returns the file_key', async () => {
+  const { client, getSeen } = clientWithRequest(() => ({ code: 0, data: { file_key: 'file_b1' } }))
+  const key = await client.uploadFile(new Uint8Array([9, 8]), { fileName: 'report.pdf', fileType: 'pdf' })
+  assert.equal(key, 'file_b1')
+  const seen = getSeen()
+  assert.equal(seen.url, '/open-apis/im/v1/files')
+  assert.equal(seen.method, 'POST')
+  assert.equal(seen.headers['Content-Type'], 'multipart/form-data')
+  assert.equal(seen.data.file_type, 'pdf')
+  assert.equal(seen.data.file_name, 'report.pdf')
+  assert.ok(Buffer.isBuffer(seen.data.file))
+})
+
+test('a code-0 upload body without the key throws instead of returning undefined', async () => {
+  const { client } = clientWithRequest(() => ({ code: 0 }))
+  await assert.rejects(client.uploadFile(new Uint8Array([1]), { fileName: 'x.bin', fileType: 'stream' }), /file_key/)
+})
+
+test('sendImageMessage sends msg_type=image with an idempotency uuid and returns message_id', async () => {
+  const errors = []
+  const client = new LarkClient({
+    appId: 'cli_test', appSecret: 'secret', domain: 'feishu',
+    sleep: async () => {},
+  })
+  let seen
+  ;(client.client.im.message).create = async (payload) => { seen = payload; return { code: 0, data: { message_id: 'om_img_9' } } }
+  const messageId = await client.sendImageMessage('oc_chat', 'img_v2_1')
+  assert.equal(messageId, 'om_img_9')
+  assert.equal(seen.params.receive_id_type, 'chat_id')
+  assert.equal(seen.data.receive_id, 'oc_chat')
+  assert.equal(seen.data.msg_type, 'image')
+  assert.deepEqual(JSON.parse(seen.data.content), { image_key: 'img_v2_1' })
+  assert.match(seen.data.uuid, UUID_RE)
+})
+
+test('sendFileMessage sends msg_type=file with an idempotency uuid', async () => {
+  const client = new LarkClient({ appId: 'cli_test', appSecret: 'secret', domain: 'feishu', sleep: async () => {} })
+  let seen
+  ;(client.client.im.message).create = async (payload) => { seen = payload; return { code: 0, data: { message_id: 'om_file_9' } } }
+  assert.equal(await client.sendFileMessage('oc_chat', 'file_b1'), 'om_file_9')
+  assert.equal(seen.data.msg_type, 'file')
+  assert.deepEqual(JSON.parse(seen.data.content), { file_key: 'file_b1' })
+  assert.match(seen.data.uuid, UUID_RE)
+})
+
+test('media sends reuse ONE uuid across requestFeishu retries (no double-send on retry)', async () => {
+  const client = new LarkClient({ appId: 'cli_test', appSecret: 'secret', domain: 'feishu', sleep: async () => {} })
+  const uuids = []
+  let calls = 0
+  ;(client.client.im.message).create = async (payload) => {
+    calls++
+    uuids.push(payload.data.uuid)
+    if (calls === 1) return { code: 230020, msg: 'hit a rate limit' } // fulfilled retryable body
+    return { code: 0, data: { message_id: 'om_retried' } }
+  }
+  assert.equal(await client.sendImageMessage('oc_chat', 'img_k'), 'om_retried')
+  assert.equal(calls, 2)
+  assert.notEqual(uuids[0], undefined)
+  assert.equal(uuids[0], uuids[1], 'the retry carries the SAME uuid')
+  assert.match(uuids[0], UUID_RE)
 })
