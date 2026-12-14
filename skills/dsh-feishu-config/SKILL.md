@@ -1,6 +1,6 @@
 ---
 name: dsh-feishu-config
-description: "dsh 飞书机器人插件配置指南：飞书/Lark 接入、机器人申请、手机端控制 dsh、卡片交互、后台推送。首次配置用桌面 TUI /feishu-onboard 扫码建应用并写入凭据与 operators；日常用左侧导航栏「飞书机器人」独立页（desktop/web，与 Plugins 同级；右上角查版本或升级，显示长连接状态）。手动见 cordis.patch.yml config 段 20 键（含 mode/operators/凭据 refs/askRace/askRouterTakeover/foreignAskAnswer/askTimeoutMs/navbarEntry/stateScope 等）、DSH_FEISHU_* 环境变量、operators 空=配对模式、dsh-feishu-state.json 为运行态配置。触发词：飞书、feishu、lark、机器人。"
+description: "dsh 飞书机器人插件配置指南：飞书/Lark 接入、机器人申请、手机端控制 dsh、卡片交互、后台推送。首次配置用桌面 TUI /feishu-onboard 扫码建应用并写入凭据与 operators；日常用左侧导航栏「飞书机器人」独立页（desktop/web，与 Plugins 同级；右上角查版本或升级，显示长连接状态）。手动见 cordis.patch.yml config 段 20 键（含 mode/operators/凭据 refs/askRace/askRouterTakeover/foreignAskAnswer/askTimeoutMs/navbarEntry/stateScope 等）、DSH_FEISHU_* 环境变量、operators 空=配对模式、dsh-feishu-state.json 为运行态配置。向 agent 要文件/图片时 agent 用 feishu_send_file 工具发回（≤30MB；图片>10MB 以文件卡片送达；需会话已绑定）。触发词：飞书、feishu、lark、机器人。"
 ---
 
 # dsh-feishu 使用指南（飞书 / Lark 手机端驾驶 dsh）
@@ -214,6 +214,14 @@ profile；卡片挂着期间仍可继续收发消息，不会被阻塞。
 `/agents` `/subagents` `/profile-cfg` `/login` `/logout` `/skills`，以及 `/goal` `/dcp`）
 由桌面 dsh-tui-pi 插件提供或暂未适配——手机端会拒绝并指路去电脑端（`/skills` 会提示
 用 `/select-skill` 替代）。
+
+## 文件/图片收发
+
+飞书用户直接给 bot 发文件即可——agent 可读（上限 100MB，超出会下载失败并提示；
+文件夹不可下载，有友好拒绝）。反过来，**飞书用户向 agent 要文件/图片时，agent 用
+`feishu_send_file` 工具发送**（≤30MB；图片 >10MB 会以文件卡片送达；需要会话已绑定）。
+回传前置：应用须在飞书开放平台开通 `im:resource`（或 `im:resource:upload`）权限并
+发布版本，否则回传报错并提示补开。
 
 ## 排障
 

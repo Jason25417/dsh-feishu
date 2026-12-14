@@ -22,6 +22,8 @@ Drive an existing [dsh](https://github.com/deepseek-ai/deepseek-harness) (DeepSe
 - **dsh-orchestrator loop awareness**: while the bound session runs the orchestrator loop, the process card's status line carries a role badge (🧠 Planner / 🔧 Executor / 🔁 Review N/10), the card's folded Todo panel prefers the executor's plan checklist, `/status` shows a role line, and a mid-run takeover (`/resume`, or the automatic rebind after a restart) backfills the role state from the session log
 - **Group chats**: pull the bot into a Feishu group — @-mention it to dispatch work or run commands (allowlisted members only, silent to everyone else); in the group the bot is actively driving, images flow **without** a mention
 - **Image dispatch**: send a picture in DM — it is downloaded, media-type sniffed, committed as a durable attachment and injected into the session as an image block (the session's model route must accept image input)
+- **File dispatch**: send a file in DM — it is downloaded (Feishu caps message downloads at 100 MB; a bigger file fails the download with a friendly retry hint), committed as a durable attachment and injected into the session as a file block the agent can read; folders can't be downloaded at all and are declined with a friendly hint
+- **File & image send-back**: ask the agent for a file or picture and it delivers it into the chat with the `feishu_send_file` tool — images ≤10 MB go out as inline image messages, a larger image automatically degrades to a file card, everything is capped at 30 MB. **Requires the `im:resource` scope on your app** — grant it under 权限管理 and publish a version (see the note under Option A / Option C)
 - **Background push** (`backgroundPush`): completion cards for sessions the phone is *not* bound to — cron deliveries and subagent settlements (mode `cron`), or every finished turn (mode `all`); off by default, the bot never messages unprompted unless told to
 - **Interactive /model**: pick a model on the phone, grouped by provider —
   bot-created sessions switch live
@@ -126,6 +128,13 @@ setup.
 > top-up with a permission-preselection deep link. And for **colleagues** to
 > use the bot you still publish it once under Version Management & Release
 > (not needed for your own use).
+>
+> Sending files/images back to the chat (the agent's `feishu_send_file` tool)
+> needs one more scope the presets above do NOT include: **`im:resource`** (or
+> `im:resource:upload`). Grant it under 权限管理 and create + publish a
+> version, or every send-back fails with an error naming this exact fix.
+> Receiving files needs no new permission — `im:message.resources:readonly`
+> already covers the download.
 
 #### Option B — You already have a Feishu app
 
@@ -172,8 +181,12 @@ credentials to the plugin:
 2. **Add the bot**: "Add app capability" → **Bot**
 3. **Permissions** ("Permissions & management"): `im:message:send_as_bot`,
    `im:message.p2p_msg:readonly`, `im:message.group_at_msg:readonly` (group
-   @-mention dispatch), `im:message.resources:readonly` (image download),
-   `im:message.reactions:write`, `im:chat:readonly`. Shortcut: the
+   @-mention dispatch), `im:message.resources:readonly` (image/file download),
+   `im:message.reactions:write`, `im:chat:readonly`. If you also want the
+   agent to send files/images back into the chat (`feishu_send_file`), add
+   **`im:resource`** (or `im:resource:upload`) — without it every send-back
+   fails with an error telling you to grant this scope; the grant only takes
+   effect after a version is created and published. Shortcut: the
    permission-preselection deep link
    `https://open.feishu.cn/app/{AppID}/auth?q=...&op_from=openapi` pre-ticks
    the scopes — the same link `/feishu-onboard` hands you when a preset scope
@@ -261,6 +274,8 @@ Plugin unload (reload, disable, process exit) settles pending phone-side flows: 
 | `/goal` `/dcp` | Exist in the dsh runtime but not yet adapted — refused with a desktop pointer |
 | `/session` | Mirrored to `/status` |
 | Any image message | Downloaded and injected into the bound session as an image block (DM: directly; group: only while that group is the active dispatch surface). Requires the model route to accept image input |
+| Any file message | Downloaded (Feishu cap 100 MB — bigger fails with a friendly retry hint) and injected as a file block the agent can read; folders are declined with a hint (DM: directly; group: only while that group is the active dispatch surface) |
+| Ask the agent for a file/picture | The agent sends it back with `feishu_send_file`: images ≤10 MB as image messages, larger images as file cards, ≤30 MB total — requires the `im:resource` scope + a published version |
 | Any other text | Injected as a prompt into the bound session (steered into the running turn when one is live) |
 
 **Group usage**: add the bot to a Feishu group, then @-mention it — `@dsh 帮我跑一下测试` dispatches exactly like a DM; commands (`/resume`, `/stop`, …) work the same way after a mention. Only allowlisted members ever trigger the bot; everyone else is invisible. Cards land in the group while the dispatches keep coming from there; the binding itself stays the bot's single global one (one session at a time, whichever chat drove it last).

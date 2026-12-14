@@ -3,6 +3,16 @@
 All notable changes to dsh-feishu are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.27.0] - 2026-12-15
+
+### Added
+- **Inbound file messages are now readable by the agent.** A file message sent to the bot in DM is downloaded via the same message-resource endpoint as images, committed as a durable file attachment and injected into the bound session as a file block — files never enter a provider request (no input-modality risk, unlike images). The handler is a full guard mirror of the image path: read-only view, missing resource key, missing attachment service, download failure and unbound refusal each get a readable reply. Feishu caps message-resource downloads at **100 MB** — a larger file fails the download and surfaces as the friendly 「文件过大或无法下载，请重发或压缩后重试」 line (the inbound size is unknowable from the message content, so oversize and any other download failure share that one reply). **Folder messages cannot be downloaded at all** (the API serves no bytes for a folder key) — the bot declines them up front with 「文件夹不支持下载，请发送文件夹里的单个文件。」 instead of a confusing download error; in groups it stays silent, like every other unsupported group type.
+- **`feishu_send_file(file_path, description?)` — the agent can now hand local files and images back to the Feishu chat.** Images are classified by magic bytes: **≤10 MB** goes out as an inline image message (`im/v1/images`); an image **>10 MB is automatically degraded to a file card message** (`im/v1/files`) and the tool result says so. The total ceiling is **30 MB** — everything larger is rejected with a typed error before a single byte is read (stat precheck). Every failure is a readable Chinese sentence: no bound session, read-only view, missing file, oversized file, upload failure and — most importantly — a **missing permission**.
+- **⚠️ Permission prerequisite: file sending back requires `im:resource` (or `im:resource:upload`) granted to the app on the Feishu open platform, plus a published version.** Apps created before this release carry only the six original scopes and do NOT have it — grant the scope under 权限管理 and create/publish a version, or every `feishu_send_file` call fails with an error naming the exact fix. Receiving files needs no new permission (`im:message.resources:readonly` already covers the download).
+
+### Tests
+- 825 unit tests pass, 0 fail; clean typecheck, build and real-dsh boot smoke. New coverage: inbound file/folder guard mirror (read-only view, missing resource key, no attachment service, download failure, unbound refusal, folder decline, group silence), message-resource `type=file` download, magic-byte image/file classification with the >10MB degradation notice, the 30MB stat-before-read gate, `feishu_send_file` tool contract (schema, result shapes, permission/upload/size error copy) and the guard/path mapping.
+
 ## [0.26.0] - 2026-12-13
 
 ### Added

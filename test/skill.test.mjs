@@ -117,6 +117,7 @@ test('SKILL.md body keeps the onboarding key-fact anchors', async () => {
   assert.match(body, /11205|机器人能力/, 'bot-capability error code handled by /feishu-onboard')
   assert.match(body, /im\.message\.receive_v1/, 'message-received event subscription')
   assert.match(body, /DSH_FEISHU_OPERATORS/, 'operators env override actually read at runtime')
+  assert.match(body, /feishu_send_file/, 'file/image send-back tool (30MB cap, >10MB images as file cards, bound session required)')
 })
 
 test('stripFrontmatter tolerates missing or unclosed frontmatter', () => {

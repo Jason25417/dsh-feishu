@@ -44,6 +44,12 @@
   在机器人正驱动的群里，发图**无需 @** 直接进会话
 - **图片派活**：私聊直接发图——自动下载、嗅探格式、落成持久附件引用，以图像块注入会话
   （会话的模型路由需支持图像输入）
+- **文件派活**：私聊直接发文件——自动下载（飞书消息下载上限 100MB，超出会下载失败并给出友好提示）、
+  落成持久附件引用，以文件块注入会话（agent 可读）；文件夹无法下载，会收到友好提示
+- **文件/图片回传**：向 agent 要文件或图片，它会用 `feishu_send_file` 工具发回会话——
+  图片 ≤10MB 走图片消息，>10MB 自动降级为文件卡片，总上限 30MB。
+  **前置：应用需开通 `im:resource` 权限**——到「权限管理」开通并创建、发布版本
+  （见方案 A / 方案 C 的说明）
 - **后台完成推送**（`backgroundPush`）：给手机**未绑定**的会话发完成卡——cron 投递与子代理结算
   （`cron` 模式），或每个回合结束（`all` 模式）；默认关闭，不主动打扰
 - **交互式 /model**：手机上按 provider 分类选模型，bot 建的会话实时切换
@@ -127,6 +133,8 @@ cd ~/.dsh/profiles/<你的 profile> && pnpm install
 随后一步到位：`app_id`/`app_secret` 自动写入 dsh 凭据服务（refs：`DSH_FEISHU_APP_ID` / `DSH_FEISHU_APP_SECRET`），扫码用户自动设为管理员（operators），插件在**同一进程内热激活**——不用重启 dsh。扫码、私聊机器人，配置就此完成。
 
 > 小字：预置权限依赖平台灰度。灰度未覆盖时，命令会自动验证并用「权限预选深链」引导补开。要让**其他同事**使用机器人，还需到开放平台「版本管理与发布」创建版本并发布（自己用不需要）。
+>
+> 向会话回传文件/图片（agent 的 `feishu_send_file` 工具）还需要一个上面预置清单里**没有**的权限：**`im:resource`**（或 `im:resource:upload`）。到「权限管理」开通并创建、发布版本，否则每次回传都会报错并提示补开这一权限。接收文件不需要新权限——`im:message.resources:readonly` 已覆盖下载。
 
 #### 方案 B —— 已有飞书应用
 
@@ -161,7 +169,7 @@ DSH_FEISHU_APP_SECRET: xxxxxxxxxxxxxxxx
 
 1. **创建应用**：登录 open.feishu.cn → 创建「企业自建应用」，记下 `App ID`（`cli_` 开头）和 `App Secret`
 2. **添加机器人**：「添加应用能力」→ **机器人**
-3. **权限**（「权限管理」）：`im:message:send_as_bot`、`im:message.p2p_msg:readonly`、`im:message.group_at_msg:readonly`（群聊 @派活）、`im:message.resources:readonly`（图片下载）、`im:message.reactions:write`、`im:chat:readonly`。捷径：权限预选深链 `https://open.feishu.cn/app/{AppID}/auth?q=...&op_from=openapi` 会替你把这些权限勾好——灰度未覆盖时 `/feishu-onboard` 给你的就是这条链接
+3. **权限**（「权限管理」）：`im:message:send_as_bot`、`im:message.p2p_msg:readonly`、`im:message.group_at_msg:readonly`（群聊 @派活）、`im:message.resources:readonly`（图片/文件下载）、`im:message.reactions:write`、`im:chat:readonly`。若要让 agent 把文件/图片发回会话（`feishu_send_file` 工具），还需加开 **`im:resource`**（或 `im:resource:upload`）——不开则每次回传都报错提示补开该权限；开通后须创建并发布版本才生效。捷径：权限预选深链 `https://open.feishu.cn/app/{AppID}/auth?q=...&op_from=openapi` 会替你把这些权限勾好——灰度未覆盖时 `/feishu-onboard` 给你的就是这条链接
 4. **事件与回调**：订阅方式选**长连接**，添加事件 `im.message.receive_v1`（收消息）和 `card.action.trigger`（卡片交互——问询卡与 /resume 选择卡需要）
 5. **可用范围 → 版本发布**：可用范围加自己 → **创建版本并发布**（不发布事件不通，最常见的卡点）
 6. **凭证**：落到 `~/.dsh/.credentials.yaml`（权限 600；改完重启 dsh 生效）——照方案 B 的 yaml 手写，或跑 `/feishu-onboard` 选「已有应用」让它代存并验证
@@ -228,6 +236,8 @@ dsh plugin --profile <name> remove @aiwayds/dsh-feishu
 | `/goal` `/dcp` | dsh 运行时存在但暂未适配——拒绝并引导去电脑端 |
 | `/session` | 镜像为 `/status` |
 | 任何图片消息 | 下载后以图像块注入当前会话（私聊直接生效；群聊仅在该群是当前活跃派活面时）。模型路由需支持图像输入 |
+| 任何文件消息 | 下载（飞书上限 100MB——超出失败并给出友好提示）后以文件块注入会话（agent 可读）；文件夹不可下载，会收到提示（私聊直接生效；群聊仅在该群是当前活跃派活面时） |
+| 向 agent 要文件/图片 | agent 用 `feishu_send_file` 发回：图片 ≤10MB 走图片消息，>10MB 走文件卡片，总上限 30MB——需开通 `im:resource` 权限并发布版本 |
 | 其它任何文本 | 作为 prompt 注入当前会话（运行中则 steer 进当前 turn） |
 
 **群聊用法**：把机器人拉进飞书群后 @它 即可——`@dsh 帮我跑一下测试` 与私聊派活完全一致；
