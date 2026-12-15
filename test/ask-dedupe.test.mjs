@@ -159,3 +159,87 @@ test('a replayed request aborting alone only detaches itself — the live ask ke
   await tick()
   assert.deepEqual(rec.deletes, ['om_ask_1'])
 })
+
+// ------------------------------------------------- P2 hardening (0.27.1) --
+// Note: these use the NON-race waterfall so the ask promise reaches the caller
+// directly — in race mode a card-path death is swallowed by the arbiter while
+// a never-settling downstream keeps the race pending, which would hang
+// assert.rejects instead of locking the entry/waiter semantics under test.
+
+test('original dispatch aborting settles the shared entry: linked waiters reject ASK_ABORTED', async () => {
+  const { rec, gateway } = recordGateway()
+  const { bot, events } = makeBot({ gateway, config: { askRace: false } })
+  bot.registerAskSurface()
+  const ask = events.listeners('user-questions/request')[0]
+  const abort1 = new AbortController()
+  const first = ask({ ...askRequest(), signal: abort1.signal }, never)
+  await tick()
+  const second = ask(askRequest(), never)   // replay folds in as a waiter
+  await tick()
+  assert.equal(rec.sends.length, 1, 'one shared card')
+  abort1.abort()                            // the ORIGINAL request dies
+  await assert.rejects(first, error => error.code === 'ASK_ABORTED', 'the aborted original rejects')
+  await assert.rejects(second, error => error.code === 'ASK_ABORTED', 'settle-all: the waiter rejects with the entry')
+  await tick()
+  assert.deepEqual(rec.deletes, ['om_ask_1'], 'the shared card closed exactly once')
+  assert.equal(rec.patches.length, 0, 'recall success leaves no terminal patch')
+})
+
+test('dispose settles every dispatch: entry and linked waiters all reject ASK_ABORTED', async () => {
+  const { rec, gateway } = recordGateway()
+  const { bot, events } = makeBot({ gateway, config: { askRace: false } })
+  bot.registerAskSurface()
+  const ask = events.listeners('user-questions/request')[0]
+  const first = ask(askRequest(), never)
+  await tick()
+  const second = ask(askRequest(), never)
+  await tick()
+  assert.equal(rec.sends.length, 1)
+  await bot.dispose()
+  await assert.rejects(first, error => error.code === 'ASK_ABORTED' && /unloading/.test(error.message))
+  await assert.rejects(second, error => error.code === 'ASK_ABORTED', 'the waiter goes down with the entry')
+  await tick()
+  assert.deepEqual(rec.deletes, ['om_ask_1'], 'the card got its terminal close on dispose')
+})
+
+test('non-race router mode: a replayed ask folds into the live card too', async () => {
+  const { rec, gateway } = recordGateway()
+  let surface
+  const ctx = fakeEvents().ctx
+  ctx.get = key => (key === 'askSurfaces' ? { register(s) { surface = s; return () => {} } } : undefined)
+  const { bot } = makeBot({ gateway, ctx, config: { askRace: false } })
+  bot.registerAskSurface()
+  const first = surface.ask(askRequest())
+  await tick()
+  const second = surface.ask(askRequest())   // host replay to a new owner
+  await tick()
+  assert.equal(rec.sends.length, 1, 'router-mode replay sends no second card')
+  bot.onCardAction(submitAction(questionIdOf(rec)))
+  assert.deepEqual(await first, PHONE)
+  assert.deepEqual(await second, PHONE)
+  await tick()
+  assert.deepEqual(rec.deletes, ['om_ask_1'], 'one card, closed once')
+})
+
+test('sendCard THROWING settles the shared entry: entry and waiters reject CARD_SEND_FAILED', async () => {
+  // Regression: a throw (vs a resolving-undefined) used to hang the ask
+  // forever AND surface as an unhandled rejection — the CARD_SEND_FAILED
+  // terminal only ran for the undefined shape.
+  const rec = { deletes: [] }
+  const failing = {
+    async start() {}, close() {},
+    async sendCard() { throw new Error('gateway down') },
+    async patchCard() { return true },
+    async deleteCard(id) { rec.deletes.push(id); return true },
+    async sendText() {}, async react() {}, async downloadImage() {}, async fetchBotOpenId() {},
+  }
+  const { bot, events } = makeBot({ gateway: failing, config: { askRace: false } })
+  bot.registerAskSurface()
+  const ask = events.listeners('user-questions/request')[0]
+  const first = ask(askRequest(), never)
+  const second = ask(askRequest(), never)   // attaches before the send lands
+  await assert.rejects(first, error => error.code === 'CARD_SEND_FAILED')
+  await assert.rejects(second, error => error.code === 'CARD_SEND_FAILED')
+  await tick()
+  assert.deepEqual(rec.deletes, [], 'no card was ever delivered, so nothing to close')
+})

@@ -219,8 +219,6 @@ interface PendingAsk {
   readonly reject: (error: Error) => void
   /** Race transient: once settled, dismisses/submits are ignored (R-B gate). */
   settled: boolean
-  /** Race transient: the forked downstream chain (design doc §3.5). */
-  downstream?: Promise<unknown>
   /** Asking agent session id (resolved: request id, else the bound one). */
   readonly sessionId?: string
   /**
@@ -2853,7 +2851,6 @@ export class FeishuBot {
     }
     const card = Promise.resolve().then(() => this.askViaCard(request, created => {
       entry = created
-      created.downstream = downstream
       // Guard the narrow window where downstream won before the card was
       // created (the arbiter settle gate also covers the normal ordering).
       if (downstreamWon) this.dismissAskEntry(created, 'GUI')
@@ -3143,7 +3140,16 @@ export class FeishuBot {
         entry.reject(aborted)
       }, { once: true })
       void this.chain(async () => {
-        const messageId = await this.lark.sendCard(chatId, buildAskCard(entry.questions, questionId, entry.sourceLabel))
+        // A THROWING sendCard must land in the same terminal as a resolving-
+        // undefined one: logged, then the CARD_SEND_FAILED branch below. Left
+        // uncaught it hung the ask forever AND surfaced as an unhandled
+        // rejection (probed: the entry never settled, waiters never learned).
+        let messageId: string | undefined
+        try {
+          messageId = await this.lark.sendCard(chatId, buildAskCard(entry.questions, questionId, entry.sourceLabel))
+        } catch (error) {
+          this.ctx.logger.warn('dsh-feishu: ask card send failed: %o', error)
+        }
         if (!this.pendingAsks.has(questionId)) {
           // Settled (abort / dismiss / dispose) while the send was in flight —
           // the messageId only exists NOW. closeAskCard cached the correct
