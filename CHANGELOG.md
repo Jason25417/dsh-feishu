@@ -3,6 +3,14 @@
 All notable changes to dsh-feishu are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.27.1] - 2026-12-16
+
+### Fixed
+- **修复：ask-user 提问卡在宿主重放/重复派发时重复出现，现折叠为一张卡。** 宿主会把未应答的 `user-questions/request` 重放给每个新连上的 owner（gateway `pendingRemoteEvents` 重投递），此前认领路径对重放毫无去重：每次派发都新建随机 questionId 并 sendCard 一张新卡，重放一次多一张卡、答一张其余残留成僵尸卡。现在认领路径与未认领的 `ForeignAskRegistry` 采用同一 `(session id, question ids)` 签名去重：重复派发不再发新卡，其 resolve/reject 挂到原 entry 的 linked waiters 上——一次提交，答案回传所有重复派发；重复派发的自身 abort 只摘除自己（不影响原 entry 的卡片与看门狗语义，`askTimeoutMs` 默认 0 关闭不变）；原 entry 的任何 settle（提交/他端应答/abort/卸载/发卡失败）同步 settle 全部 waiters。entry 出 `pendingAsks` 即 forget（settle 后同签名派发视为新提问正常发新卡）；既有 `cardClosed` 闸 + `closeAskCard`/`closeCardMessage` 幂等保证重复 settle 不二次 recall/patch。
+
+### Tests
+- 832 unit tests pass, 0 fail; clean typecheck and build. New coverage (`test/ask-dedupe.test.mjs`, real-bot + fake gateway, race mode): same-signature replay sends ONE card, one submit resolves both dispatches with the same answer, settled signature is forgotten (next dispatch sends a new card), duplicate settles (late downstream wins) trigger no second recall/patch, and a replayed request aborting alone detaches only itself while the shared card stays live for the original dispatch.
+
 ## [0.27.0] - 2026-12-15
 
 ### Added
