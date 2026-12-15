@@ -1,6 +1,6 @@
 {
   "name": "@aiwayds/dsh-feishu",
-  "version": "0.27.0",
+  "version": "0.27.1",
   "description": "dsh plugin: drive an existing dsh session from Feishu/Lark — round cards, interactive resume, ask-user cards, steer (outbound-only WebSocket bot)",
   "type": "module",
   "main": "lib/index.js",

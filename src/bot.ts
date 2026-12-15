@@ -199,6 +199,17 @@ interface AskSurfacesLike {
   }): () => void
 }
 
+/**
+ * A duplicate dispatch (host replays `user-questions/request` to every newly
+ * connected owner) attached to an already-live ask entry instead of getting
+ * its own card. It settles exactly when the shared entry settles: one answer
+ * resolves every dispatch, one terminal path rejects them all.
+ */
+interface LinkedAskWaiter {
+  readonly resolve: (answer: AskUserQuestionAnswer) => void
+  readonly reject: (error: Error) => void
+}
+
 /** One live question whose card is out on the operator's phone. */
 interface PendingAsk {
   readonly questionId: string
@@ -233,6 +244,12 @@ interface PendingAsk {
   timeoutTimer?: ReturnType<typeof setTimeout>
   /** Issue #26 ③: the reminder was already sent — never nag twice. */
   reminded?: boolean
+  /**
+   * Duplicate dispatches of the SAME ask (same session + question ids) that
+   * joined this entry instead of sending their own card. Cleared when the
+   * entry settles — each waiter settles exactly once, with the entry.
+   */
+  linked?: LinkedAskWaiter[]
 }
 
 /** The operator open_id a card.action payload carries, when well-formed. */
@@ -638,7 +655,9 @@ export class FeishuBot {
       this.pendingAsks.delete(questionId)
       this.clearAskTimeout(entry)
       this.closeAskCard(entry, buildAskDismissedCard(entry.questions, 'cancelled', ''))
-      entry.reject(new UserQuestionError('dsh-feishu is unloading — the ask was discarded', 'ASK_ABORTED'))
+      const discarded = new UserQuestionError('dsh-feishu is unloading — the ask was discarded', 'ASK_ABORTED')
+      this.settleLinkedAsks(entry, waiter => waiter.reject(discarded))
+      entry.reject(discarded)
     }
     this.selectors.cancelAll('dsh-feishu disposed')
     // Let the terminal card patches flush while the WS is still open.
@@ -3000,10 +3019,73 @@ export class FeishuBot {
     }
   }
 
+  /**
+   * The live entry a replayed ask must fold into, when one exists. The host
+   * replays an unanswered `user-questions/request` to every newly connected
+   * owner (gateway pendingRemoteEvents redelivery); the signature is the same
+   * one ForeignAskRegistry dedups by — (session id, question ids) — because a
+   * replay re-serializes the SAME pending ask, so the question ids are stable
+   * across replays. Only LIVE entries match (pendingAsks membership is the
+   * settle-forgot gate: a settled ask was answered, and a later
+   * same-signature dispatch is a NEW ask that must send its own card).
+   */
+  private livePendingAskFor(sessionId: string | undefined, questions: readonly AskUserQuestionItem[]): PendingAsk | undefined {
+    for (const entry of this.pendingAsks.values()) {
+      if (entry.settled || entry.sessionId !== sessionId) continue
+      if (entry.questions.length !== questions.length) continue
+      if (entry.questions.every((question, index) => question.id === questions[index].id)) return entry
+    }
+    return undefined
+  }
+
+  /**
+   * Fold a duplicate dispatch into an already-live entry: no new card, the
+   * entry's existing card stays the single ask surface. The dispatch's
+   * resolve/reject ride `entry.linked` — when the entry settles, every
+   * attached dispatch settles identically (same answer / same error). The
+   * dispatch's own abort signal detaches ONLY itself (a replayed request
+   * dying must not kill the ask another live request still owns); a
+   * downstream settle of this dispatch (askRequestIds → dismissAsk) dismisses
+   * the shared entry — the ask WAS answered elsewhere, one close covers all.
+   */
+  private attachToPendingAsk(
+    entry: PendingAsk,
+    request: AskRequestLike,
+    onEntry?: (entry: PendingAsk) => void,
+  ): Promise<AskUserQuestionAnswer> {
+    return new Promise<AskUserQuestionAnswer>((resolve, reject) => {
+      const waiter: LinkedAskWaiter = { resolve, reject }
+      if (entry.linked === undefined) entry.linked = [waiter]
+      else entry.linked.push(waiter)
+      this.askRequestIds.set(request, entry.questionId)
+      request.signal?.addEventListener('abort', () => {
+        const index = entry.linked?.indexOf(waiter) ?? -1
+        if (index >= 0) entry.linked!.splice(index, 1)
+        reject(new UserQuestionError('ask_user_question was aborted before the user answered', 'ASK_ABORTED'))
+      }, { once: true })
+      // Race mode uses the entry handle to dismiss the card when downstream
+      // wins (R-B) — the SHARED entry, same as the original dispatch.
+      onEntry?.(entry)
+    })
+  }
+
+  /** Settle every duplicate dispatch attached to an entry, exactly once. */
+  private settleLinkedAsks(entry: PendingAsk, settle: (waiter: LinkedAskWaiter) => void): void {
+    const waiters = entry.linked
+    if (waiters === undefined || waiters.length === 0) return
+    entry.linked = undefined
+    for (const waiter of waiters) settle(waiter)
+  }
+
   private askViaCard(
     request: AskRequestLike,
     onEntry?: (entry: PendingAsk) => void,
   ): Promise<AskUserQuestionAnswer> {
+    // Replay dedupe (same signature as ForeignAskRegistry): a dispatch whose
+    // (session, question ids) already has a LIVE entry attaches to it instead
+    // of sending a second card for the same ask.
+    const duplicateOf = this.livePendingAskFor(this.askSessionId(request), request.questions)
+    if (duplicateOf !== undefined) return this.attachToPendingAsk(duplicateOf, request, onEntry)
     return new Promise<AskUserQuestionAnswer>((resolve, reject) => {
       const chatId = this.store.get().lastChatId
       if (chatId === undefined) {
@@ -3056,7 +3138,9 @@ export class FeishuBot {
         this.clearAskTimeout(entry)
         this.closeAskCard(entry, buildAskDismissedCard(entry.questions, 'cancelled', ''))
         this.rotateOnAskSettle(entry)
-        entry.reject(new UserQuestionError('ask_user_question was aborted before the user answered', 'ASK_ABORTED'))
+        const aborted = new UserQuestionError('ask_user_question was aborted before the user answered', 'ASK_ABORTED')
+        this.settleLinkedAsks(entry, waiter => waiter.reject(aborted))
+        entry.reject(aborted)
       }, { once: true })
       void this.chain(async () => {
         const messageId = await this.lark.sendCard(chatId, buildAskCard(entry.questions, questionId, entry.sourceLabel))
@@ -3074,7 +3158,9 @@ export class FeishuBot {
         if (messageId === undefined) {
           this.pendingAsks.delete(questionId)
           this.clearAskTimeout(entry)
-          entry.reject(new UserQuestionError('the ask card could not be delivered', 'CARD_SEND_FAILED'))
+          const sendFailed = new UserQuestionError('the ask card could not be delivered', 'CARD_SEND_FAILED')
+          this.settleLinkedAsks(entry, waiter => waiter.reject(sendFailed))
+          entry.reject(sendFailed)
           return
         }
         entry.messageId = messageId
@@ -3097,7 +3183,9 @@ export class FeishuBot {
     this.clearAskTimeout(entry)
     this.closeAskCard(entry, buildAskDismissedCard(entry.questions, 'elsewhere', by))
     this.rotateOnAskSettle(entry)
-    entry.reject(new UserQuestionError(`answered on ${by} before the phone submitted`, 'ANSWERED_ELSEWHERE'))
+    const elsewhere = new UserQuestionError(`answered on ${by} before the phone submitted`, 'ANSWERED_ELSEWHERE')
+    this.settleLinkedAsks(entry, waiter => waiter.reject(elsewhere))
+    entry.reject(elsewhere)
   }
 
   /** A settled ask on the bound session rotates the live card: the operator
@@ -3452,7 +3540,11 @@ export class FeishuBot {
       if (entry.messageId !== undefined) {
         await this.closeCardMessage(entry.messageId, entry.terminalCard ?? buildAskAnsweredCard(entry.questions, result.answers))
       }
-      entry.resolve({ answers: result.answers })
+      // One answer settles the shared entry AND every duplicate dispatch that
+      // folded into it — each replayed request gets the same answer back.
+      const answer = { answers: result.answers }
+      this.settleLinkedAsks(entry, waiter => waiter.resolve(answer))
+      entry.resolve(answer)
       // Same-chain rotation (already inside chain — never re-enqueue). Mirror
       // rotateOnAskSettle's bound-session gate: with foreignAskAnswer=on the
       // phone may have just answered a FOREIGN session's ask, which must NOT
