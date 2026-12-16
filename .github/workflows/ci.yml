@@ -60,7 +60,7 @@ jobs:
           # the rule since: bump SUPPORTED ONLY in the same PR that adapts the
           # source — a pin moved ahead of the code re-redds CI by design (that
           # red means "adapt first").
-          SUPPORTED='0.3.0-rc.1'
+          SUPPORTED='0.3.0-rc.2'
           DSH_VERSION="$SUPPORTED"
           # The install goes into a scratch prefix as the publish wave's OWN
           # closure: every @deepseek-ai/* range the resolved version declares
@@ -103,6 +103,36 @@ jobs:
 
       - name: Link dsh closure types
         run: node scripts/link-dsh-closure.mjs
+
+      # HOST_CLOSURE_ASSERT (oldfox round 3 A/D, round 4 C): fail-closed closure gate before any build/check/test.
+      - name: Assert rc.2 host closure
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "DSH_CLOSURE_DIR=${DSH_CLOSURE_DIR:?missing DSH_CLOSURE_DIR from pinned host install}"
+          node - "$DSH_CLOSURE_DIR" <<'NODE'
+          const fs = require('node:fs'), path = require('node:path')
+          const expected = '0.3.0-rc.2'
+          const hostDir = process.argv[2]
+          const hostPkg = path.join(hostDir, 'dsh', 'package.json')
+          const hostVer = fs.existsSync(hostPkg) ? JSON.parse(fs.readFileSync(hostPkg, 'utf8')).version : '<missing>'
+          if (hostVer !== expected) { console.error(`HOST_VERSION_ASSERT: host ${hostVer} != ${expected}`); process.exit(1) }
+          const scope = path.join(process.cwd(), 'node_modules/@deepseek-ai')
+          let count = 0; const bad = []
+          for (const name of fs.readdirSync(scope)) {
+            if (name !== 'dsh' && !name.startsWith('dsh-')) continue
+            count++
+            let v = '<missing>'
+            try { v = JSON.parse(fs.readFileSync(fs.realpathSync(path.join(scope, name, 'package.json')), 'utf8')).version } catch {}
+            if (v !== expected) bad.push(`${name}@${v}`)
+          }
+          const resolvedPkg = path.join(scope, 'dsh', 'package.json')
+          let resolved = '<missing>'
+          try { resolved = JSON.parse(fs.readFileSync(fs.realpathSync(resolvedPkg), 'utf8')).version } catch {}
+          console.log(`CLOSURE_ASSERT: host=${hostVer} resolved-dsh=${resolved} dsh*=${count} non-rc2=${bad.length}`)
+          if (resolved !== expected || count === 0 || bad.length) { console.error('CLOSURE_ASSERT: FAIL ' + bad.slice(0, 10).join(', ')); process.exit(1) }
+          console.log('HOST_CLOSURE_ASSERT: PASS')
+          NODE
 
       - name: Check
         run: npm run check --if-present
