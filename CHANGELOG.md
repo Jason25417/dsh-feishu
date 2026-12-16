@@ -3,6 +3,12 @@
 All notable changes to dsh-feishu are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.27.2] - 2026-12-16
+
+### Changed
+- **0.3.0-rc.2 wave (host adaptation)**: devDependencies exact pin `@deepseek-ai/dsh-skill` `0.3.0-rc.1` → `0.3.0-rc.2` (peer range unchanged); `package-lock.json` regenerated for the rc.2 closure; CI and release workflows pin the scratch host to `0.3.0-rc.2` (no dist-tag float, no fallback) and now carry a fail-closed rc.2 closure assertion (`HOST_VERSION_ASSERT` / `CLOSURE_ASSERT`) immediately after linking, before build/check/test. No runtime/code changes.
+- Includes the 0.27.1 runtime fix: replayed/duplicated `user-questions` requests are folded into the live ask card (dedupe by `(session id, question ids)` signature with linked waiters; one submit resolves all).
+
 ## [0.27.1] - 2026-12-16
 
 ### Fixed
