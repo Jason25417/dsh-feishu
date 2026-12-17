@@ -435,7 +435,7 @@ void (function feishuPanel() {
 .fsr-chip{display:inline-block;padding:0 8px;border-radius:999px;font-size:12px;line-height:20px;border:1px solid var(--dsw-alias-border-l3,rgba(0,0,0,.15));color:inherit;background:transparent;font:inherit;cursor:pointer}
 .fsr-ok{color:color-mix(in srgb,var(--dsw-alias-state-success-primary,#0a7d33) 60%,var(--dsw-alias-label-primary,#0a7d33))}
 .fsr-no{color:var(--dsw-alias-label-tertiary)}
-.fsr-err{color:var(--dsw-alias-state-error-primary,#c5303c);white-space:pre-wrap}
+.fsr-err{color:color-mix(in srgb,var(--dsw-alias-state-error-primary,#c5303c) 70%,var(--dsw-alias-label-primary,#c5303c));white-space:pre-wrap}
 .fsr-warn{color:var(--dsw-alias-label-tertiary);font-size:12px}
 .fsr-status{margin:0;color:var(--dsw-alias-label-tertiary)}
 .fsr-row{display:flex;flex-direction:column;gap:4px;padding:6px 0;border-top:1px solid var(--dsw-alias-border-l2,rgba(0,0,0,.08))}
