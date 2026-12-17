@@ -657,6 +657,14 @@ test('client: the rendered page carries role=switch controls with aria-checked',
   assert.ok(checked.includes(true) && checked.includes(false), 'both states render')
 })
 
+test('client: page colours use theme tokens the host defines, so dark mode stays readable', () => {
+  assert.doesNotMatch(source, /--dsw-alias-border-secondary/, 'the host defines no such token; its fallback is invisible on a dark page')
+  const rule = (name) => source.match(new RegExp(`\\.${name}\\{([^}]*)\\}`))?.[1] ?? ''
+  assert.match(rule('fsr-btn-primary'), /[;{]?color:var\(--dsw-alias-label-primary-foreground,/, 'brand-primary is near-white in dark mode')
+  assert.match(rule('fsr-ok'), /--dsw-alias-state-success-primary/)
+  assert.match(rule('fsr-err'), /--dsw-alias-state-error-primary/)
+})
+
 test('client: standalone main panel gets the bounded-scroll class; Plugins row does not', async () => {
   const { captured } = loadClient()
   const ctx = fakeCtx()
